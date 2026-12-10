@@ -23,12 +23,19 @@ fn Json launch_command(Json g):
         string pfx = str(g["prefix"]) != "" ? str(g["prefix"]) : await games_dir() + "/Wine"
         os.make_dir(pfx)
         a.add("WINEPREFIX=" + pfx)
+        # Como Lutris: sin el registro de depuración de Wine (miles de líneas fixme al log, que cuestan CPU).
+        a.add("WINEDEBUG=-all")
+        a.add("DXVK_LOG_LEVEL=none")
+        # GameMode (gobernador de CPU en rendimiento mientras se juega) si está instalado, como hace Lutris.
+        # Va justo antes del programa: lo anterior son variables para env.
+        List<string> gm = await which("gamemoderun") != "" ? ["gamemoderun"] : []
         string proton = await find_proton()
         if await which("umu-run") != "":
             a.add("GAMEID=umu-default")
             # Con un Proton ya instalado, umu-run no descarga el suyo.
             if proton != "":
                 a.add("PROTONPATH=" + proton)
+            a = a.concat(gm)
             a.add("umu-run")
         else if proton != "":
             # Proton sin umu: usa <datos>/pfx como prefijo; como hace umu, pfx -> . deja el prefijo donde está.
@@ -38,9 +45,11 @@ fn Json launch_command(Json g):
             # Sin esto, protonfixes (GE-Proton) saca el id de los dígitos de la ruta y falla si no tiene ninguno.
             a.add("UMU_ID=umu-default")
             a.add("STEAM_COMPAT_CLIENT_INSTALL_PATH=" + home() + "/.local/share/Steam")
+            a = a.concat(gm)
             a.add(proton + "/proton")
             a.add("waitforexitandrun")
         else:
+            a = a.concat(gm)
             a.add("wine")
         a.add(exe)
         return { "cmd": "env", "args": a.concat(extra) }

@@ -103,6 +103,9 @@ fn Json from_steam(Json g, List<string> need):
         string f = str(files[kind])
         if await fetch_to(base + f, "data/art/" + str(g["id"]) + "-" + kind + os.path_ext(f), []):
             got[kind] = "data/art/" + str(g["id"]) + "-" + kind + os.path_ext(f)
+        # Muchos indies (Fear & Hunger) no tienen library_600x900, pero sí portrait.png (600x900).
+        else if kind == "cover" and await fetch_to(base + "portrait.png", "data/art/" + str(g["id"]) + "-cover.png", []):
+            got[kind] = "data/art/" + str(g["id"]) + "-cover.png"
     return got
 
 # Con una errata la tienda no devuelve nada: se reintenta con las dos primeras palabras y con la primera,

@@ -1,11 +1,11 @@
-; Instalador para Windows (NSIS). Lo genera tools/package-windows.sh:
-;   makensis -DSRC=<carpeta con el .exe> -DOUT=<instalador.exe> -DNAME=<nombre> -DEXE=<fichero.exe> installer.nsi
+; Windows installer (NSIS). Built by tools/package-windows.sh:
+;   makensis -DSRC=<folder with the .exe> -DOUT=<installer.exe> -DNAME=<name> -DEXE=<file.exe> installer.nsi
 Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 
 !ifndef SRC
-  !error "pasa -DSRC=<carpeta con el .exe>"
+  !error "pass -DSRC=<folder with the .exe>"
 !endif
 !ifndef NAME
   !define NAME "Prisma Arcade"
@@ -23,9 +23,10 @@ Unicode true
 
 Name "${NAME}"
 OutFile "${OUT}"
-InstallDir "$PROGRAMFILES64\${NAME}"
-InstallDirRegKey HKLM "Software\${NAME}" "InstallDir"
-RequestExecutionLevel admin
+; Per user, with no admin rights: the in-app updater can then replace the .exe on its own.
+InstallDir "$LOCALAPPDATA\Programs\${NAME}"
+InstallDirRegKey HKCU "Software\${NAME}" "InstallDir"
+RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
 !insertmacro MUI_PAGE_DIRECTORY
@@ -34,48 +35,48 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
-!insertmacro MUI_LANGUAGE "Spanish"
+!insertmacro MUI_LANGUAGE "English"
 
 Section "${NAME}"
   SetOutPath "$INSTDIR"
-  ; Cierra una instancia abierta antes de sobrescribir (si no, File falla con el .exe en uso).
+  ; Close a running instance before overwriting (File fails while the .exe is in use).
   nsExec::Exec 'taskkill /F /IM ${EXE}'
   File "${SRC}\${EXE}"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS\${NAME}"
   CreateShortcut "$SMPROGRAMS\${NAME}\${NAME}.lnk" "$INSTDIR\${EXE}"
-  CreateShortcut "$SMPROGRAMS\${NAME}\Desinstalar ${NAME}.lnk" "$INSTDIR\Uninstall.exe"
+  CreateShortcut "$SMPROGRAMS\${NAME}\Uninstall ${NAME}.lnk" "$INSTDIR\Uninstall.exe"
   CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\${EXE}"
 
-  WriteRegStr HKLM "Software\${NAME}" "InstallDir" "$INSTDIR"
-  WriteRegStr HKLM "${UNINST_KEY}" "DisplayName" "${NAME}"
-  WriteRegStr HKLM "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKLM "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\${EXE}"
-  WriteRegStr HKLM "${UNINST_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
-  WriteRegDWORD HKLM "${UNINST_KEY}" "NoModify" 1
-  WriteRegDWORD HKLM "${UNINST_KEY}" "NoRepair" 1
+  WriteRegStr HKCU "Software\${NAME}" "InstallDir" "$INSTDIR"
+  WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${NAME}"
+  WriteRegStr HKCU "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\${EXE}"
+  WriteRegStr HKCU "${UNINST_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
+  WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
 
-  ; La ventana usa WebView2 (viene con Windows 11 y con Windows 10 actualizado).
+  ; The window uses WebView2 (shipped with Windows 11 and an up-to-date Windows 10).
   ReadRegStr $0 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
   ${If} $0 == ""
     ReadRegStr $0 HKCU "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
   ${EndIf}
   ${If} $0 == ""
-    MessageBox MB_OK|MB_ICONINFORMATION "Falta el runtime de WebView2, que ${NAME} necesita para mostrar su ventana.$\nInstálalo desde https://developer.microsoft.com/microsoft-edge/webview2/"
+    MessageBox MB_OK|MB_ICONINFORMATION "${NAME} needs the WebView2 runtime to show its window.$\nInstall it from https://developer.microsoft.com/microsoft-edge/webview2/"
   ${EndIf}
 SectionEnd
 
-; Desinstalar no toca la biblioteca (%APPDATA%\lux-desktop\prisma-arcade) ni los juegos copiados.
+; Uninstalling leaves the library (%USERPROFILE%\Games\Prisma Arcade) and the copied games alone.
 Section "Uninstall"
   nsExec::Exec 'taskkill /F /IM ${EXE}'
   Delete "$INSTDIR\${EXE}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${NAME}\${NAME}.lnk"
-  Delete "$SMPROGRAMS\${NAME}\Desinstalar ${NAME}.lnk"
+  Delete "$SMPROGRAMS\${NAME}\Uninstall ${NAME}.lnk"
   RMDir "$SMPROGRAMS\${NAME}"
   Delete "$DESKTOP\${NAME}.lnk"
-  DeleteRegKey HKLM "${UNINST_KEY}"
-  DeleteRegKey HKLM "Software\${NAME}"
+  DeleteRegKey HKCU "${UNINST_KEY}"
+  DeleteRegKey HKCU "Software\${NAME}"
 SectionEnd

@@ -265,3 +265,5 @@ html.win .linux-only { display: none !important; }
   background: linear-gradient(90deg, #1565c0, var(--accent)); color: #fff; filter: none; cursor: progress;
   transform: translateY(2px); box-shadow: inset 0 3px 10px rgba(0,0,0,.45); }
 .play.starting:hover, .big-play.starting:hover, .quick.starting:hover { filter: none; }
+.update-notes { max-height: 260px; overflow: auto; white-space: pre-wrap; font: 12px/1.5 ui-monospace, monospace; background: rgba(0,0,0,.3); border-radius: 4px; padding: 10px 12px; margin: 0 0 12px; }
+.update-notes:empty { display: none; }

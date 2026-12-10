@@ -1,0 +1,74 @@
+# update.lux — Updates from the GitHub releases: no compiler or git needed on the user's machine.
+#
+# GET  /api/update   asks GitHub for the latest release; if its tag is not this build's version, it returns
+#                    {available, version, notes}.
+# POST /api/update   downloads this platform's binary from that release and puts it in place of the running
+#                    executable (PRISMA_EXE, set by the runtime). The new version starts on the next launch.
+# POST /api/restart  relaunches the executable a moment after this one closes its window.
+
+fn string repo():
+    return "Eldur4023/prisma-arcade"
+
+# The release workflow rewrites this line with the tag it publishes (without the "v").
+fn string app_version():
+    return "0.1.0"
+
+fn string asset_name():
+    return is_win() ? "prisma-arcade-windows-x86_64.exe" : "prisma-arcade-linux-x86_64"
+
+# The .exe a Windows update moved aside (it was running then; now it isn't).
+on start:
+    string old = os.getenv("PRISMA_EXE", "") + ".old"
+    if is_win() and os.path_exists(old):
+        os.remove_file(old)
+
+fn Json latest_release():
+    return await fetch_json("https://api.github.com/repos/" + repo() + "/releases/latest", ["Accept: application/vnd.github+json"])
+
+get endpoint("/api/update"):
+    require api_ok() else status(401)
+    Json r = await latest_release()
+    if r == null or r["tag_name"] == null:
+        return { "available": false }
+    string tag = str(r["tag_name"])
+    string v = tag.starts_with("v") ? tag.slice(1) : tag
+    return { "available": v != app_version(), "version": v, "current": app_version(), "notes": r["body"] == null ? "" : str(r["body"]) }
+
+post endpoint("/api/update"):
+    require api_ok() else status(401)
+    string exe = os.getenv("PRISMA_EXE", "")
+    require exe != "" and os.path_exists(exe) else status(500, "Can't tell where Prisma Arcade's executable is")
+    Json r = await latest_release()
+    require r != null and r["assets"] != null else status(502, "Couldn't reach GitHub")
+    string url = ""
+    for Json a in r["assets"]:
+        if str(a["name"]) == asset_name():
+            url = str(a["browser_download_url"])
+    require url != "" else status(404, "The latest release has no build for this system")
+    string fresh = exe + ".new"
+    require await fetch_to(url, fresh, []) else status(502, "Couldn't download the update")
+    try:
+        if is_win():
+            # A running .exe can't be overwritten but can be renamed: it moves aside and is deleted next time.
+            if os.path_exists(exe + ".old"):
+                os.remove_file(exe + ".old")
+            await os.move(exe, exe + ".old")
+        else:
+            os.chmod(fresh, "755")
+        await os.move(fresh, exe)
+    catch e:
+        if os.path_exists(fresh):
+            os.remove_file(fresh)
+        abort(500, "Couldn't replace the executable: {0}".replace("{0}", str(e)))
+    return { "ok": true, "version": str(r["tag_name"]) }
+
+post endpoint("/api/restart"):
+    require api_ok() else status(401)
+    string exe = os.getenv("PRISMA_EXE", "")
+    require exe != "" else status(500)
+    if is_win():
+        string later = "Start-Sleep 2; Start-Process -FilePath " + ps_quote(exe)
+        await powershell("Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-Command'," + ps_quote(later))
+    else:
+        await os.run("setsid", ["-f", "sh", "-c", "exec > /dev/null 2>&1 < /dev/null; sleep 1; exec \"$0\"", exe])
+    return status(204)

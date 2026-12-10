@@ -195,19 +195,20 @@ fs::path win_env_dir(const wchar_t* var) {
 std::string u8(const fs::path& p) { auto s = p.u8string(); return std::string(s.begin(), s.end()); }
 fs::path from_u8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
 
-// The running executable's own folder ("" if it cannot be told).
-fs::path exe_dir() {
+// The running executable ("" if it cannot be told) and its folder.
+fs::path exe_path() {
 #ifdef _WIN32
     wchar_t buf[MAX_PATH * 4];
     DWORD n = GetModuleFileNameW(nullptr, buf, (DWORD)(sizeof(buf) / sizeof(buf[0])));
     if (n == 0 || n >= sizeof(buf) / sizeof(buf[0])) return {};
-    return fs::path(std::wstring(buf, n)).parent_path();
+    return fs::path(std::wstring(buf, n));
 #else
     std::error_code ec;
     fs::path p = fs::read_symlink("/proc/self/exe", ec);
-    return ec ? fs::path{} : p.parent_path();
+    return ec ? fs::path{} : p;
 #endif
 }
+fs::path exe_dir() { return exe_path().parent_path(); }
 
 fs::path xdg_data_home() {
 #ifdef _WIN32
@@ -439,15 +440,18 @@ int main(int argc, char** argv) {
         if (ec) std::cerr << "luxdesktop: copying the old data into " << u8(work_dir) << ": " << ec.message() << "\n";
         else std::ofstream(base / "migrated") << u8(work_dir) << "\n";
     }
-    // The app reads these: where the pointer is (to point it elsewhere) and the old data dir (to fix its paths).
+    // The app reads these: where the pointer is (to point it elsewhere), the old data dir (to fix its paths)
+    // and its own executable (the updater replaces it).
 #ifdef _WIN32
     _putenv_s("PRISMA_POINTER", portable ? "" : u8(base / "library").c_str());
     _putenv_s("PRISMA_OLD_DATA", u8(base).c_str());
     _putenv_s("PRISMA_LIBRARY", u8(library).c_str());
+    _putenv_s("PRISMA_EXE", u8(exe_path()).c_str());
 #else
     setenv("PRISMA_POINTER", portable ? "" : (base / "library").c_str(), 1);
     setenv("PRISMA_OLD_DATA", base.c_str(), 1);
     setenv("PRISMA_LIBRARY", library.c_str(), 1);
+    setenv("PRISMA_EXE", exe_path().c_str(), 1);
 #endif
     extract_resources(work_dir);
     fs::current_path(work_dir); // the app's own paths (templates "./templates",

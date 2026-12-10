@@ -4,7 +4,7 @@
 post endpoint("/api/emulators"):
     require api_ok() else status(401)
     string path = npath(form("exec", ""))
-    require path != "" and os.is_file(path) else status(400, "no existe el fichero")
+    require path != "" and os.is_file(path) else status(400, "file not found")
     await make_runnable(path)
     Json guess = guess_emulator(path)
     string name = form("name", "").trim()
@@ -34,7 +34,7 @@ fn void require_args(string args):
         for Json t in a:
             str(t)
     catch e:
-        abort(400, "args debe ser una lista JSON, p. ej. [\"-g\", \"{rom}\"]")
+        abort(400, "args must be a JSON list, e.g. [\"-g\", \"{rom}\"]")
 
 post endpoint("/api/emulators/:id/update", int id):
     require api_ok() else status(401)
@@ -51,7 +51,7 @@ post endpoint("/api/emulators/:id/delete", int id):
     string lib = await games_dir()
     if form("files", "") == "1" and dest.starts_with(lib + "/") and os.path_exists(dest) and str(rows[0]["copy_state"]) != "copying":
         string err = await to_trash(dest)
-        require err == "" else { "error": "No se pudo mover a la papelera: " + err }.status(500)
+        require err == "" else { "error": "Couldn't move to trash: " + err }.status(500)
     await sqlite.exec("update games set emulator_id = null where emulator_id = ?", id)
     await sqlite.exec("delete from emulators where id = ?", id)
     return status(204)
@@ -105,7 +105,7 @@ post endpoint("/api/flatpak/install"):
         if str(e["flatpak"]) == app_id and app_id != "":
             known = true
     require known and not is_win() else status(400)
-    require state.get("flatpak_handle", null) == null else status(409, "ya hay una instalación en curso")
+    require state.get("flatpak_handle", null) == null else status(409, "an installation is already in progress")
     int h = proc.start("flatpak", ["install", "-y", "--user", "--noninteractive", "flathub", app_id], { "stdout": "null", "stderr": "null" })
     state.set("flatpak_handle", h)
     state.set("flatpak_id", app_id)

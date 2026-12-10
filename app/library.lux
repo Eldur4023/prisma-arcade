@@ -72,7 +72,7 @@ post endpoint("/api/games"):
     string platform = form("platform", "")
     string exe = npath(form("exe", ""))
     require name != "" and platform != "" and exe != "" else status(400)
-    require os.path_exists(exe) else status(400, "no existe el fichero")
+    require os.path_exists(exe) else status(400, "file not found")
     string kind = kind_for(platform)
     if kind == "native":
         await make_runnable(exe)
@@ -118,7 +118,7 @@ post endpoint("/api/games/:id/delete", int id):
     string lib = await games_dir()
     if form("files", "") == "1" and dest.starts_with(lib + "/") and os.path_exists(dest) and str(rows[0]["copy_state"]) != "copying":
         string err = await to_trash(dest)
-        require err == "" else { "error": "No se pudo mover a la papelera: " + err }.status(500)
+        require err == "" else { "error": "Couldn't move to trash: " + err }.status(500)
     await sqlite.exec("update games set hidden = 1 where id = ? and kind = 'lutris'", id)
     await sqlite.exec("delete from games where id = ? and kind != 'lutris'", id)
     await sqlite.exec("delete from game_categories where game_id = ? and game_id not in (select id from games)", id)

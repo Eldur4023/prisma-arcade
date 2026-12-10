@@ -14,14 +14,14 @@ get endpoint("/api/categories"):
 fn string category_name():
     string name = form("name", "").trim()
     if name == "" or len(name) > 60:
-        abort(400, "El nombre de la categoría no puede estar vacío")
+        abort(400, "The category name can't be empty")
     return name
 
 post endpoint("/api/categories"):
     require api_ok() else status(401)
     string name = category_name()
     List<Json> dup = await sqlite.query("select id from categories where name = ?", name)
-    require len(dup) == 0 else status(409, "Ya hay una categoría con ese nombre")
+    require len(dup) == 0 else status(409, "There is already a category with that name")
     await sqlite.exec("insert into categories(name) values(?)", name)
     return { "id": await sqlite.last_id(), "name": name }
 
@@ -29,7 +29,7 @@ post endpoint("/api/categories/:id/rename", int id):
     require api_ok() else status(401)
     string name = category_name()
     List<Json> dup = await sqlite.query("select id from categories where name = ? and id != ?", name, id)
-    require len(dup) == 0 else status(409, "Ya hay una categoría con ese nombre")
+    require len(dup) == 0 else status(409, "There is already a category with that name")
     await sqlite.exec("update categories set name = ? where id = ?", name, id)
     return status(204)
 

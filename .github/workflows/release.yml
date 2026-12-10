@@ -1,5 +1,5 @@
-# Release: al subir una etiqueta v* (o a mano), compila Linux y Windows (cruzado con MinGW) en Ubuntu 24.04
-# y publica en la release el instalador de Windows y las versiones portátiles de los dos.
+# Release: on a v* tag (or by hand), builds Linux and Windows (cross-compiled with MinGW) on Ubuntu 24.04
+# and publishes the Windows installer, both portable builds and the bare binaries the in-app updater downloads.
 name: Release
 
 on:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Etiqueta de la release (p. ej. v0.1.0)"
+        description: "Release tag (e.g. v0.1.0)"
         required: true
 
 permissions:
@@ -17,26 +17,34 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
 
-      # Solo lo imprescindible: las librerías opcionales de Lux (PostgreSQL, MySQL, curl, jemalloc…) quedan
-      # fuera a propósito, para que el binario de Linux no las exija en la máquina de quien lo use.
-      - name: Dependencias
+      # Only what's essential: Lux's optional libraries (PostgreSQL, MySQL, curl, jemalloc…) are left out on
+      # purpose, so the Linux binary doesn't require them on the user's machine.
+      - name: Dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config \
             libgtk-3-dev libwebkit2gtk-4.1-dev libssl-dev zlib1g-dev mingw-w64 nsis zip
 
-      - name: Compilar y empaquetar
-        run: ./tools/package-portable.sh
+      # The app compares this with the latest release's tag to offer updates.
+      - name: Stamp the version
+        run: |
+          sed -i -E "/^fn string app_version/{n;s/\"[^\"]*\"/\"${TAG#v}\"/}" app/update.lux
+          grep -A1 '^fn string app_version' app/update.lux
 
-      - name: Publicar
+      - name: Build and package
+        run: VERSION="${TAG#v}" ./tools/package-portable.sh
+
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          files=(dist/PrismaArcade-Setup.exe dist/PrismaArcade-Portable-Windows.zip dist/PrismaArcade-Portable-Linux.tar.gz)
+          files=(dist/PrismaArcade-Setup.exe dist/PrismaArcade-Portable-Windows.zip dist/PrismaArcade-Portable-Linux.tar.gz
+                 dist/prisma-arcade-linux-x86_64 dist/prisma-arcade-windows-x86_64.exe)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber
           else

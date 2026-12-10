@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="es">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <title>Prisma Arcade</title>
@@ -10,13 +10,13 @@
 <div id="app">
   <header id="top">
     <div class="hist">
-      <button id="back" class="ghost" title="Atrás" aria-label="Atrás">‹</button>
-      <button id="fwd" class="ghost" title="Adelante" aria-label="Adelante">›</button>
+      <button id="back" class="ghost" title="Back" aria-label="Back" data-i18n-title>‹</button>
+      <button id="fwd" class="ghost" title="Forward" aria-label="Forward" data-i18n-title>›</button>
     </div>
     <nav id="tabs">
-      <button data-tab="library" class="on">BIBLIOTECA</button>
-      <button data-tab="emus">EMULADORES</button>
-      <button data-tab="settings">AJUSTES</button>
+      <button data-tab="library" class="on" data-i18n>LIBRARY</button>
+      <button data-tab="emus" data-i18n>EMULATORS</button>
+      <button data-tab="settings" data-i18n>SETTINGS</button>
     </nav>
     <div class="top-right">
     </div>
@@ -25,15 +25,15 @@
   <div id="body">
     <aside id="side">
       <div class="side-head">
-        <button id="home-btn" class="home on">Inicio</button>
-        <button id="grid-btn" class="sq" title="Cuadrícula" aria-label="Cuadrícula">▦</button>
+        <button id="home-btn" class="home on" data-i18n>Home</button>
+        <button id="grid-btn" class="sq" title="Grid" aria-label="Grid" data-i18n-title>▦</button>
       </div>
       <div class="side-filter">
-        <select id="filter" aria-label="Filtro"></select>
+        <select id="filter" aria-label="Filter" data-i18n-title></select>
       </div>
       <div class="side-search">
         <span aria-hidden="true">⌕</span>
-        <input id="search" type="search" placeholder="Buscar" aria-label="Buscar">
+        <input id="search" type="search" placeholder="Search" aria-label="Search" data-i18n-ph data-i18n-title>
       </div>
       <div id="side-list"></div>
     </aside>
@@ -44,31 +44,32 @@
       <section id="view-emus" class="view"></section>
       <section id="view-settings" class="view">
         <div class="page">
-          <h1>Ajustes</h1>
-          <h2>Apariencia</h2>
-          <label class="row"><span>Ventana transparente</span><input id="glass-toggle" type="checkbox" class="switch"></label>
-          <label class="row glass-only"><span>Opacidad del fondo</span><input id="glass-opacity" type="range" min="10" max="95" step="1"></label>
-          <label class="row glass-only"><span>Desenfocar lo que hay detrás (KDE / Windows 11)</span><input id="glass-blur" type="checkbox" class="switch"></label>
-          <label class="row glass-only blur-only linux-only"><span>Intensidad del desenfoque</span><input id="glass-blur-strength" type="range" min="1" max="15" step="1"></label>
-          <h2>Emuladores</h2>
-          <label class="row"><span>Abrir los juegos de emulador en pantalla completa</span><input id="emu-fullscreen" type="checkbox" class="switch"></label>
-          <h2>Carpeta de Prisma Arcade</h2>
-          <p class="muted">Aquí está todo: los juegos y emuladores copiados, su configuración y partidas, el prefijo de Wine y los datos de la app (.prisma).
-          Para llevártelo a otro disco o a otra máquina, copia la carpeta entera y elígela aquí; las rutas se corrigen solas al volver a abrir.
-          Los juegos de Lutris se quedan donde Lutris los instaló.</p>
-          <div class="row"><input id="games-dir" class="text" autocomplete="off"><button id="games-dir-pick" class="btn">Elegir…</button>
-            <button id="games-dir-save" class="btn primary">Guardar</button></div>
-          <h2>Imágenes de Internet</h2>
-          <p class="muted">Carátulas, cabeceras y logos se buscan solos: en Steam para los juegos de PC y en libretro-thumbnails para las ROMs clásicas
-          (por el nombre del fichero). Con una clave gratuita de <b>SteamGridDB</b> (steamgriddb.com → Preferencias → API) se encuentran también los de
-          Switch, Wii U, PS3 y cualquier otro.</p>
-          <div class="row"><input id="sgdb-key" class="text" type="password" placeholder="Clave de la API de SteamGridDB" autocomplete="off">
-            <button id="sgdb-save" class="btn primary">Guardar</button></div>
-          <div class="row"><span>Volver a buscar las imágenes que faltan</span><button id="art-retry" class="btn">Buscar</button></div>
+          <h1 data-i18n>Settings</h1>
+          <h2 data-i18n>Appearance</h2>
+          <label class="row"><span data-i18n>Language</span><select id="lang" class="text"></select></label>
+          <label class="row"><span data-i18n>Transparent window</span><input id="glass-toggle" type="checkbox" class="switch"></label>
+          <label class="row glass-only"><span data-i18n>Background opacity</span><input id="glass-opacity" type="range" min="10" max="95" step="1"></label>
+          <label class="row glass-only"><span data-i18n>Blur what's behind (KDE / Windows 11)</span><input id="glass-blur" type="checkbox" class="switch"></label>
+          <label class="row glass-only blur-only linux-only"><span data-i18n>Blur strength</span><input id="glass-blur-strength" type="range" min="1" max="15" step="1"></label>
+          <h2 data-i18n>Emulators</h2>
+          <label class="row"><span data-i18n>Open emulator games in fullscreen</span><input id="emu-fullscreen" type="checkbox" class="switch"></label>
+          <h2 data-i18n>Prisma Arcade folder</h2>
+          <p class="muted" data-i18n>Everything lives here: copied games and emulators, their settings and saves, the Wine prefix and the app's data (.prisma).
+          To take it to another disk or machine, copy the whole folder and choose it here; paths are fixed on their own when you reopen.
+          Lutris games stay where Lutris installed them.</p>
+          <div class="row"><input id="games-dir" class="text" autocomplete="off"><button id="games-dir-pick" class="btn" data-i18n>Choose…</button>
+            <button id="games-dir-save" class="btn primary" data-i18n>Save</button></div>
+          <h2 data-i18n>Images from the Internet</h2>
+          <p class="muted" data-i18n-html>Covers, headers and logos are found automatically: on Steam for PC games, the Nintendo eShop for Switch, 3DS and Wii U,
+          Wikimedia Commons for logos and libretro-thumbnails for classic ROMs (by file name). With a free <b>SteamGridDB</b> key
+          (steamgriddb.com → Preferences → API) many more are found, for any platform.</p>
+          <div class="row"><input id="sgdb-key" class="text" type="password" placeholder="SteamGridDB API key" autocomplete="off" data-i18n-ph>
+            <button id="sgdb-save" class="btn primary" data-i18n>Save</button></div>
+          <div class="row"><span data-i18n>Search again for missing images</span><button id="art-retry" class="btn" data-i18n>Search</button></div>
           <div class="linux-only">
           <h2>Lutris</h2>
-          <p class="muted">Los juegos instalados en Lutris aparecen solos en la biblioteca y se lanzan con Lutris (Wine, DXVK y runners incluidos). Para instalar uno nuevo desde sus fuentes, ábrelo:</p>
-          <div class="row"><button id="open-lutris" class="btn">Abrir Lutris</button></div>
+          <p class="muted" data-i18n>Games installed in Lutris show up in the library on their own and launch through Lutris (Wine, DXVK and runners included). To install a new one from its sources, open it:</p>
+          <div class="row"><button id="open-lutris" class="btn" data-i18n>Open Lutris</button></div>
           </div>
         </div>
       </section>
@@ -76,7 +77,7 @@
   </div>
 
   <footer id="bottom">
-    <button id="add-game" class="foot-btn"><span class="plus">＋</span> Añadir un juego</button>
+    <button id="add-game" class="foot-btn"><span class="plus">＋</span> <span data-i18n>Add a game</span></button>
     <div id="status"></div>
     <div id="running-count"></div>
   </footer>
@@ -86,67 +87,67 @@
 
 <dialog id="game-dialog">
   <form method="dialog" id="game-form">
-    <h2 id="game-dialog-title">Añadir un juego</h2>
+    <h2 id="game-dialog-title" data-i18n>Add a game</h2>
     <div class="tabs-mini" id="add-mode">
-      <button type="button" data-mode="one" class="on">Un juego</button>
-      <button type="button" data-mode="scan">Carpeta de ROMs</button>
+      <button type="button" data-mode="one" class="on" data-i18n>One game</button>
+      <button type="button" data-mode="scan" data-i18n>ROM folder</button>
     </div>
-    <label class="mode-one">Nombre<input name="name" autocomplete="off"></label>
-    <label>Plataforma<select name="platform"></select></label>
-    <label class="mode-one"><span id="exe-label">Ejecutable</span>
-      <span class="pick"><input name="exe" autocomplete="off"><button type="button" class="btn" data-pick="exe">Elegir…</button></span></label>
-    <label class="mode-scan">Carpeta<span class="pick"><input name="dir" autocomplete="off"><button type="button" class="btn" data-pick="dir">Elegir…</button></span></label>
-    <label class="rom-only">Emulador<select name="emulator_id"></select></label>
+    <label class="mode-one"><span data-i18n>Name</span><input name="name" autocomplete="off"></label>
+    <label><span data-i18n>Platform</span><select name="platform"></select></label>
+    <label class="mode-one"><span id="exe-label">Executable</span>
+      <span class="pick"><input name="exe" autocomplete="off"><button type="button" class="btn" data-pick="exe" data-i18n>Choose…</button></span></label>
+    <label class="mode-scan"><span data-i18n>Folder</span><span class="pick"><input name="dir" autocomplete="off"><button type="button" class="btn" data-pick="dir" data-i18n>Choose…</button></span></label>
+    <label class="rom-only"><span data-i18n>Emulator</span><select name="emulator_id"></select></label>
     <details class="mode-one">
-      <summary>Avanzado</summary>
-      <label>Argumentos extra<input name="args" autocomplete="off" placeholder="-fullscreen"></label>
-      <label class="win-only">Prefijo de Wine<input name="prefix" autocomplete="off" placeholder="(por defecto)"></label>
-      <label>Carpeta de trabajo<input name="workdir" autocomplete="off" placeholder="(la del ejecutable)"></label>
+      <summary data-i18n>Advanced</summary>
+      <label><span data-i18n>Extra arguments</span><input name="args" autocomplete="off" placeholder="-fullscreen"></label>
+      <label class="win-only"><span data-i18n>Wine prefix</span><input name="prefix" autocomplete="off" placeholder="(default)" data-i18n-ph></label>
+      <label><span data-i18n>Working folder</span><input name="workdir" autocomplete="off" placeholder="(the executable's)" data-i18n-ph></label>
     </details>
     <div id="copy-box" class="copy-box">
-      <label class="inline"><input type="checkbox" name="copy_on" checked> <span id="copy-label">Copiar a la biblioteca de Prisma Arcade</span></label>
+      <label class="inline"><input type="checkbox" name="copy_on" checked> <span id="copy-label">Copy to the Prisma Arcade library</span></label>
       <select name="copy_mode" class="mode-one"></select>
       <p id="copy-note" class="muted small"></p>
     </div>
-    <label class="mode-one">Carátula vertical<span class="pick"><input name="cover" autocomplete="off" placeholder="(ninguna)"><button type="button" class="btn" data-pick="cover">Elegir…</button></span></label>
-    <label class="mode-one">Imagen de cabecera<span class="pick"><input name="hero" autocomplete="off" placeholder="(la carátula)"><button type="button" class="btn" data-pick="hero">Elegir…</button></span></label>
+    <label class="mode-one"><span data-i18n>Vertical cover</span><span class="pick"><input name="cover" autocomplete="off" placeholder="(none)" data-i18n-ph><button type="button" class="btn" data-pick="cover" data-i18n>Choose…</button></span></label>
+    <label class="mode-one"><span data-i18n>Header image</span><span class="pick"><input name="hero" autocomplete="off" placeholder="(the cover)" data-i18n-ph><button type="button" class="btn" data-pick="hero" data-i18n>Choose…</button></span></label>
     <p id="game-error" class="error"></p>
     <div class="actions">
-      <button type="button" class="btn" value="cancel" id="game-cancel">Cancelar</button>
-      <button type="submit" class="btn primary" id="game-save">Añadir</button>
+      <button type="button" class="btn" value="cancel" id="game-cancel" data-i18n>Cancel</button>
+      <button type="submit" class="btn primary" id="game-save" data-i18n>Add</button>
     </div>
   </form>
 </dialog>
 
 <dialog id="emu-dialog">
   <form method="dialog" id="emu-form">
-    <h2 id="emu-dialog-title">Añadir emulador</h2>
-    <label>Binario o AppImage<span class="pick"><input name="exec" autocomplete="off"><button type="button" class="btn" data-pick="exec">Elegir…</button></span></label>
-    <label>Nombre<input name="name" autocomplete="off" placeholder="(se deduce del fichero)"></label>
-    <label>Argumentos <small class="muted">lista JSON; {rom} es el juego</small><input name="args" autocomplete="off" placeholder='["-g", "{rom}"]'></label>
-    <fieldset><legend>Plataformas</legend><div id="emu-platforms" class="checks"></div></fieldset>
+    <h2 id="emu-dialog-title" data-i18n>Add emulator</h2>
+    <label><span data-i18n>Binary or AppImage</span><span class="pick"><input name="exec" autocomplete="off"><button type="button" class="btn" data-pick="exec" data-i18n>Choose…</button></span></label>
+    <label><span data-i18n>Name</span><input name="name" autocomplete="off" placeholder="(guessed from the file)" data-i18n-ph></label>
+    <label><span><span data-i18n>Arguments</span> <small class="muted" data-i18n>JSON list; {rom} is the game</small></span><input name="args" autocomplete="off" placeholder='["-g", "{rom}"]'></label>
+    <fieldset><legend data-i18n>Platforms</legend><div id="emu-platforms" class="checks"></div></fieldset>
     <div id="emu-copy-box" class="copy-box">
-      <label class="inline"><input type="checkbox" name="copy_on" checked> <span>Copiar a la biblioteca de Prisma Arcade</span></label>
+      <label class="inline"><input type="checkbox" name="copy_on" checked> <span data-i18n>Copy to the Prisma Arcade library</span></label>
       <select name="copy_mode"></select>
       <p id="emu-copy-note" class="muted small"></p>
     </div>
     <p id="emu-error" class="error"></p>
     <div class="actions">
-      <button type="button" class="btn" id="emu-cancel">Cancelar</button>
-      <button type="submit" class="btn primary" id="emu-save">Guardar</button>
+      <button type="button" class="btn" id="emu-cancel" data-i18n>Cancel</button>
+      <button type="submit" class="btn primary" id="emu-save" data-i18n>Save</button>
     </div>
   </form>
 </dialog>
 
 <dialog id="cat-dialog">
   <form method="dialog" id="cat-form">
-    <h2 id="cat-title">Categorías</h2>
+    <h2 id="cat-title" data-i18n>Categories</h2>
     <div id="cat-list" class="cat-list"></div>
-    <div class="row"><input id="cat-new" class="text" autocomplete="off" placeholder="Nueva categoría (p. ej. Cooperativo, Por terminar…)" maxlength="60">
-      <button type="button" class="btn" id="cat-add">Crear</button></div>
+    <div class="row"><input id="cat-new" class="text" autocomplete="off" placeholder="New category (e.g. Co-op, To finish…)" maxlength="60" data-i18n-ph>
+      <button type="button" class="btn" id="cat-add" data-i18n>Create</button></div>
     <div class="actions">
-      <button type="button" class="btn" id="cat-cancel">Cancelar</button>
-      <button type="submit" class="btn primary">Guardar</button>
+      <button type="button" class="btn" id="cat-cancel" data-i18n>Cancel</button>
+      <button type="submit" class="btn primary" data-i18n>Save</button>
     </div>
   </form>
 </dialog>
@@ -157,13 +158,25 @@
     <p id="ask-text" class="muted"></p>
     <label class="inline" id="ask-check-row"><input type="checkbox" id="ask-check"> <span id="ask-check-label"></span></label>
     <div class="actions">
-      <button type="button" class="btn" id="ask-cancel">Cancelar</button>
-      <button type="submit" class="btn primary" id="ask-ok">Aceptar</button>
+      <button type="button" class="btn" id="ask-cancel" data-i18n>Cancel</button>
+      <button type="submit" class="btn primary" id="ask-ok" data-i18n>OK</button>
     </div>
   </form>
 </dialog>
 
+<dialog id="update-dialog">
+  <h2 data-i18n>A new version of Prisma Arcade is available</h2>
+  <p class="muted" id="update-hint"></p>
+  <pre id="update-notes" class="update-notes"></pre>
+  <p id="update-error" class="error"></p>
+  <div class="actions">
+    <button type="button" class="btn" id="update-later" data-i18n>Later</button>
+    <button type="button" class="btn primary" id="update-go" data-i18n>Update</button>
+  </div>
+</dialog>
+
 <div id="toast" hidden></div>
+<script src="/static/i18n.js"></script>
 <script src="/static/main.js"></script>
 </body>
 </html>

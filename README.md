@@ -1,44 +1,68 @@
 # Prisma Arcade
 
-Biblioteca de juegos de escritorio con aspecto de tienda de juegos y ventana de cristal (transparente, con desenfoque de KDE),
-hecha con [Lux](vendor/lux): ventana GTK/WebKit, backend en LuxScript, un solo binario.
+A desktop game library with a game-store look and a glass window (transparent, with KDE / Windows 11 blur),
+built with [Lux](vendor/lux): a GTK/WebKit (Linux) or WebView2 (Windows) window, a LuxScript backend, one binary.
 
-Una sola biblioteca, sin separar por origen:
+The interface is in English by default; Spanish, Italian, French and German are available in Settings → Appearance → Language.
 
-- **Lutris**: los juegos instalados se importan solos de `~/.local/share/lutris/pga.db` (solo lectura) y se lanzan con
-  `lutris lutris:rungameid/N`. Lutris sigue instalando y configurando (Wine, DXVK, runners) y guarda su tiempo de juego.
-- **Linux**: binario, script o AppImage (se le da permiso de ejecución al añadirlo).
-- **Windows**: `.exe` con `umu-run` si está instalado, si no `wine` (prefijo opcional por juego).
-- **Consolas**: ROM + emulador. Un emulador es un binario, un AppImage o un Flatpak; se reconoce por el nombre
+## Download
+
+Get the latest build from [Releases](../../releases/latest):
+
+| File | What |
+|---|---|
+| `PrismaArcade-Setup.exe` | Windows installer (per user, no admin rights) |
+| `PrismaArcade-Portable-Windows.zip` | Windows portable folder (needs the WebView2 runtime, already in Windows 10/11) |
+| `PrismaArcade-Portable-Linux.tar.gz` | Linux portable folder (needs GTK 3 and WebKitGTK 4.1) |
+
+Prisma Arcade updates itself: on start it checks the latest GitHub release and, if there is a newer one, offers to
+download it and put it in place of the program. No compiler or git is needed.
+
+## One library for everything
+
+- **Lutris**: installed games are imported from `~/.local/share/lutris/pga.db` (read only) and launched with
+  `lutris lutris:rungameid/N`. Lutris still installs and configures them (Wine, DXVK, runners).
+- **Linux**: a binary, script or AppImage.
+- **Windows**: an `.exe`, with `umu-run` if installed, otherwise `wine` (default prefix inside the library).
+- **Consoles**: ROM + emulator. An emulator is a binary, an AppImage or a Flatpak, recognised by its name
   (Eden, yuzu, Citron, Ryujinx, Cemu, Dolphin, Azahar, melonDS, mGBA, RPCS3, PCSX2, DuckStation, PPSSPP, xemu, Flycast,
-  RetroArch con núcleo por plataforma…). Se pueden instalar desde Flathub en la pestaña Emuladores, y escanear una carpeta de ROMs.
+  RetroArch with a core per platform…). Emulators can be installed from Flathub in the Emulators tab, and a ROM folder
+  can be scanned. Emulator games open in fullscreen (can be turned off in Settings).
 
-Prisma Arcade mide el tiempo de los juegos que lanza él (cada juego corre en su propia sesión; DETENER mata el grupo entero).
-Errores de arranque en `~/.local/share/lux-desktop/prisma-arcade/data/logs/<id>.log`.
+Prisma Arcade tracks playtime for the games it launches (each runs in its own session; STOP kills the whole group), with
+the Play button updating live (starting, running, stopped). Games can be sorted into your own categories.
 
-**Imágenes**: carátula, cabecera y logo se buscan solas en segundo plano: Steam (los de Lutris por su `steamid` en lutris.net,
-el resto por nombre), libretro-thumbnails para ROMs clásicas (por el nombre No-Intro del fichero) y SteamGridDB si se pone una
-clave en Ajustes (cubre Switch, Wii U, PS3…). Menú ⚙ de un juego → «Buscar imágenes en Internet» para repetir; Propiedades
-para elegir una propia.
+**Images**: cover, header and logo are found in the background: Steam (Lutris games by their `steamid`, the rest by
+name), the Nintendo eShop (Switch, 3DS, Wii U), Wikimedia Commons (logos), libretro-thumbnails (classic ROMs, by No-Intro
+file name) and SteamGridDB if a key is set in Settings. A game's ⚙ menu → "Find images online" retries; Properties picks your own.
 
-**Copia a la biblioteca**: al añadir un juego (no los de Lutris) se copia a la carpeta de juegos (`~/Games/Prisma Arcade`, cambiable en
-Ajustes): la ROM o el AppImage solos, o la carpeta entera de un `.exe`/binario/`.cue` (nunca carpetas como `~` o Descargas). Al
-terminar, el juego se lanza desde la copia y la app avisa de que el original sobra, con un botón para mandarlo a la papelera
-(solo si la copia está completa; se puede recuperar). Quitar un juego ofrece mandar también su copia a la papelera.
+**Copy to the library**: when a game or emulator is added (not Lutris ones), it is copied into the library folder:
+a ROM or AppImage alone, or the whole folder of an `.exe`/binary/`.cue` (never folders like `~` or Downloads). When it's
+done, it launches from the copy and the app offers to send the original to the trash (only if the copy is complete).
 
-## Windows
+## Portable
 
-El mismo binario se compila para Windows con MinGW (ventana WebView2, cristal con el fondo Acrylic de Windows 11). En Windows no hay
-Lutris ni Flatpak; los `.exe` se lanzan directamente, los emuladores son sus `.exe` y un juego de Linux se lanza por WSL. Copia nativa,
-Papelera de reciclaje (PowerShell) e imágenes con el `curl` que trae Windows 10/11. DETENER termina el proceso lanzado (no su árbol).
+Everything lives in the library folder (`~/Games/Prisma Arcade` by default, changeable in Settings): copied games and
+emulators, the emulators' settings and saves (`Emuladores/<name>/`, via `XDG_*_HOME` or Flatpak `--env`), the Wine
+prefix (`Wine/`) and the app's data (`.prisma/`: database, images). Copy the folder to another disk or machine, choose it
+in Settings, and paths are fixed on the next start.
 
-    ./tools/package-windows.sh     # build-win/prisma-arcade.exe y dist/PrismaArcade-Setup.exe (necesita mingw-w64 y nsis)
+A `portable.txt` next to the executable makes the executable's folder the library, and nothing is written outside it.
+The portable downloads come with it.
 
-Probado bajo Wine en modo servidor (`prisma-arcade.exe --service 7999`: API, copia, rutas); la ventana WebView2 está sin probar en un Windows real.
+## Build
 
-## Compilar e instalar
+Linux:
 
     cmake -S . -B build && cmake --build build --target prisma-arcade -j$(nproc)
-    ./deploy/install.sh          # ~/.local/bin/prisma-arcade + lanzador en el menú (Juegos), sin root
+    ./deploy/install.sh          # ~/.local/bin/prisma-arcade + menu launcher (Games), no root
 
-Datos: `~/.local/share/lux-desktop/prisma-arcade/` (`data/prisma-arcade.db`, imágenes en `data/art/`).
+Windows, cross-compiled from Linux (needs `mingw-w64` and `nsis`):
+
+    ./tools/package-windows.sh   # build-win/prisma-arcade.exe and dist/PrismaArcade-Setup.exe
+
+All release files at once: `./tools/package-portable.sh`. Pushing a `v*` tag builds and publishes them through
+GitHub Actions (`.github/workflows/release.yml`), which also stamps the tag's version into `app/update.lux`.
+
+On Windows there is no Lutris or Flatpak: `.exe` files launch directly, emulators are their `.exe`, and a Linux game
+runs through WSL. Native copy, Recycle Bin (PowerShell) and images with the `curl` that ships with Windows 10/11.

@@ -37,7 +37,7 @@ fn Json launch_command(Json g):
     if len(emus) == 0:
         emus = await sqlite.query("select * from emulators where ',' || platforms || ',' like ? order by detected, id", "%," + str(g["platform"]) + ",%")
     if len(emus) == 0:
-        return { "error": "No hay ningún emulador para " + str(g["platform"]) + ". Añade uno en Emuladores." }
+        return { "error": "No emulator for " + str(g["platform"]) + ". Add one in Emulators." }
     Json e = emus[0]
     List<string> a = []
     # Pantalla completa (Ajustes, activado por defecto) con la opción que entienda cada emulador.
@@ -51,7 +51,7 @@ fn Json launch_command(Json g):
         else if t == "{core}":
             string core = find_core(str(g["platform"]), str(e["flatpak"]), str(e["exec"]))
             if core == "":
-                return { "error": "RetroArch no tiene ningún núcleo instalado para " + str(g["platform"]) + "." }
+                return { "error": "RetroArch has no core installed for " + str(g["platform"]) + "." }
             a.add(is_win() ? winpath(core) : core)
         else:
             a.add(t)
@@ -94,12 +94,12 @@ post endpoint("/api/games/:id/play", int id):
     require len(rows) > 0 else status(404)
     Json g = rows[0]
     List<Json> busy = await sqlite.query("select 1 from running where game_id = ?", id)
-    require len(busy) == 0 else status(409, "ya se está ejecutando")
+    require len(busy) == 0 else status(409, "already running")
     await sqlite.exec("update games set lastplayed = ? where id = ?", time.now_seconds(), id)
     if str(g["kind"]) == "lutris":
         await os.run("setsid", ["-f", "sh", "-c", "exec > /dev/null 2>&1 < /dev/null; exec lutris lutris:rungameid/\"$0\"", str(int(g["lutris_id"]))])
         return { "ok": true }
-    require os.path_exists(str(g["exe"])) else { "error": "No se encuentra " + str(g["exe"]) }.status(422)
+    require os.path_exists(str(g["exe"])) else { "error": "Not found: " + str(g["exe"]) }.status(422)
     Json c = await launch_command(g)
     require c["error"] == null else c.status(422)
     os.make_dir("data/logs")
@@ -119,7 +119,7 @@ post endpoint("/api/games/:id/play", int id):
     if code != null and int(code) != 0:
         proc.close(h)
         string tail = await os.read_file(logf)
-        return { "error": "Ha terminado con código " + str(code), "log": tail.slice(-1500) }.status(422)
+        return { "error": "Exited with code " + str(code), "log": tail.slice(-1500) }.status(422)
     if code != null:
         proc.close(h)
         return { "ok": true }

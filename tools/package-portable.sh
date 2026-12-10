@@ -6,6 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release >/dev/null
 cmake --build build --target prisma-arcade -j"$(nproc)"
 ./tools/package-windows.sh >/dev/null
 

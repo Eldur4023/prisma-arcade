@@ -1,0 +1,118 @@
+# db.lux — esquema y arranque.
+#
+# games es la biblioteca única. kind dice solo CÓMO se lanza ('lutris', 'native', 'windows', 'rom'); la
+# interfaz no los separa. Los de Lutris se reimportan de su base de datos (lutris.lux): Lutris es quien
+# manda en su nombre, plataforma y tiempo de juego. Los demás los mide Prisma Arcade (play.lux).
+# emulators: binarios, AppImages o Flatpaks; args es una lista JSON con {rom} (y {core} en RetroArch).
+
+on start:
+    os.make_dir("data")
+    os.make_dir("data/art")
+    await sqlite.exec("""
+        create table if not exists games(
+            id integer primary key autoincrement,
+            name text not null,
+            platform text not null default 'Linux',
+            kind text not null check(kind in ('lutris','native','windows','rom')),
+            lutris_id integer unique,
+            lutris_slug text not null default '',
+            exe text not null default '',
+            args text not null default '',
+            workdir text not null default '',
+            prefix text not null default '',
+            emulator_id integer,
+            cover text not null default '',
+            hero text not null default '',
+            logo text not null default '',
+            art_checked integer not null default 0,
+            playtime real not null default 0,
+            lastplayed integer not null default 0,
+            added integer not null default (unixepoch()),
+            favorite integer not null default 0,
+            hidden integer not null default 0,
+            copy_from text not null default '',
+            copy_dest text not null default '',
+            copy_exe text not null default '',
+            copy_state text not null default '',
+            copy_total integer not null default 0,
+            copy_handle integer not null default 0
+        )
+    """)
+    await sqlite.exec("""
+        create table if not exists emulators(
+            id integer primary key autoincrement,
+            name text not null,
+            exec text not null unique,
+            flatpak text not null default '',
+            args text not null default '["{rom}"]',
+            platforms text not null default '',
+            detected integer not null default 0,
+            copy_from text not null default '',
+            copy_dest text not null default '',
+            copy_exe text not null default '',
+            copy_state text not null default '',
+            copy_total integer not null default 0,
+            copy_handle integer not null default 0
+        )
+    """)
+    # Columnas añadidas después de la primera versión (la copia a la biblioteca): en una base ya creada se añaden aquí.
+    try:
+        await sqlite.exec("alter table games add column copy_from text not null default ''")
+        await sqlite.exec("alter table games add column copy_dest text not null default ''")
+        await sqlite.exec("alter table games add column copy_exe text not null default ''")
+        await sqlite.exec("alter table games add column copy_state text not null default ''")
+        await sqlite.exec("alter table games add column copy_total integer not null default 0")
+        await sqlite.exec("alter table games add column copy_handle integer not null default 0")
+    catch e:
+        log.info("columnas de copia ya presentes")
+    try:
+        await sqlite.exec("alter table emulators add column copy_from text not null default ''")
+        await sqlite.exec("alter table emulators add column copy_dest text not null default ''")
+        await sqlite.exec("alter table emulators add column copy_exe text not null default ''")
+        await sqlite.exec("alter table emulators add column copy_state text not null default ''")
+        await sqlite.exec("alter table emulators add column copy_total integer not null default 0")
+        await sqlite.exec("alter table emulators add column copy_handle integer not null default 0")
+    catch e:
+        log.info("columnas de copia de emuladores ya presentes")
+    await sqlite.exec("create table if not exists settings(k text primary key, v text not null)")
+    await sqlite.exec("create table if not exists running(game_id integer primary key, handle integer not null, started integer not null)")
+    # Los procesos de una ejecución anterior ya no tienen asa: su tiempo no se puede medir.
+    await sqlite.exec("delete from running")
+    # Una copia cortada por el cierre de la app vuelve a la cola (cp -a la rehace entera).
+    await sqlite.exec("update games set copy_state = 'queued' where copy_state = 'copying'")
+    await sqlite.exec("update emulators set copy_state = 'queued' where copy_state = 'copying'")
+    await fix_paths()
+    await detect_emulators()
+    await lutris_sync()
+
+# Las rutas se guardan absolutas. Si la biblioteca ha cambiado de sitio (otro disco, otro usuario, otra máquina)
+# o los datos vienen del sitio antiguo (fuera de la biblioteca), se reescribe el principio de cada ruta.
+fn void fix_paths():
+    string lib = await games_dir()
+    List<Json> rows = await sqlite.query("select v from settings where k = 'library'")
+    if len(rows) == 0:
+        string old = npath(os.getenv("PRISMA_OLD_DATA", ""))
+        if old != "":
+            await rebase(old, lib + "/.prisma")
+    else if str(rows[0]["v"]) != lib:
+        await rebase(str(rows[0]["v"]), lib)
+    await sqlite.exec("insert into settings(k, v) values('library', ?) on conflict(k) do update set v = excluded.v", lib)
+
+# Cambia el prefijo a/ por b/ en todas las columnas con rutas (length() de SQLite cuenta caracteres, no bytes).
+fn void rebase(string a, string b):
+    log.info("rutas: " + a + " → " + b)
+    string x = a + "/"
+    string y = b + "/"
+    await sqlite.exec("update games set exe = ? || substr(exe, length(?) + 1) where substr(exe, 1, length(?)) = ?", y, x, x, x)
+    await sqlite.exec("update games set workdir = ? || substr(workdir, length(?) + 1) where substr(workdir, 1, length(?)) = ?", y, x, x, x)
+    await sqlite.exec("update games set prefix = ? || substr(prefix, length(?) + 1) where substr(prefix, 1, length(?)) = ?", y, x, x, x)
+    await sqlite.exec("update games set cover = ? || substr(cover, length(?) + 1) where substr(cover, 1, length(?)) = ?", y, x, x, x)
+    await sqlite.exec("update games set hero = ? || substr(hero, length(?) + 1) where substr(hero, 1, length(?)) = ?", y, x, x, x)
+    await sqlite.exec("update games set logo = ? || substr(logo, length(?) + 1) where substr(logo, 1, length(?)) = ?", y, x, x, x)
+    await sqlite.exec("update games set copy_from = ? || substr(copy_from, length(?) + 1) where substr(copy_from, 1, length(?)) = ?", y, x, x, x)
+    await sqlite.exec("update games set copy_dest = ? || substr(copy_dest, length(?) + 1) where substr(copy_dest, 1, length(?)) = ?", y, x, x, x)
+    await sqlite.exec("update games set copy_exe = ? || substr(copy_exe, length(?) + 1) where substr(copy_exe, 1, length(?)) = ?", y, x, x, x)
+    await sqlite.exec("update emulators set exec = ? || substr(exec, length(?) + 1) where substr(exec, 1, length(?)) = ?", y, x, x, x)
+    await sqlite.exec("update emulators set copy_from = ? || substr(copy_from, length(?) + 1) where substr(copy_from, 1, length(?)) = ?", y, x, x, x)
+    await sqlite.exec("update emulators set copy_dest = ? || substr(copy_dest, length(?) + 1) where substr(copy_dest, 1, length(?)) = ?", y, x, x, x)
+    await sqlite.exec("update emulators set copy_exe = ? || substr(copy_exe, length(?) + 1) where substr(copy_exe, 1, length(?)) = ?", y, x, x, x)

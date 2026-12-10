@@ -1,0 +1,176 @@
+# play.lux — lanzar y parar juegos, y medir el tiempo de juego.
+#
+# Los de Lutris los lanza Lutris (lutris:rungameid/N), que también guarda su tiempo; Prisma Arcade lo relee al
+# sincronizar. El resto los arranca Prisma Arcade con proc.start y apunta el asa en `running`; cada segundo se mira
+# qué procesos han terminado y se suma su tiempo. /api/live avisa a la página de cada cambio. La salida de error queda en data/logs/<id>.log.
+
+# Programa y argumentos de un juego que no es de Lutris; {"error": …} si no se puede lanzar.
+fn Json launch_command(Json g):
+    string exe = str(g["exe"])
+    # shortcut: args se parten por espacios, sin comillas; si hace falta un argumento con espacios, usar un .sh.
+    List<string> extra = str(g["args"]).trim() == "" ? [] : str(g["args"]).trim().split(" ")
+    string kind = str(g["kind"])
+    if kind == "native":
+        # En Windows, un juego de Linux va por WSL (raro, pero posible).
+        if is_win():
+            return { "cmd": "wsl", "args": ["--", wslpath(exe)].concat(extra) }
+        return { "cmd": exe, "args": extra }
+    if kind == "windows" and is_win():
+        return { "cmd": winpath(exe), "args": extra }
+    if kind == "windows":
+        List<string> a = []
+        # Sin prefijo propio, uno compartido dentro de la biblioteca: las partidas guardadas viajan con ella.
+        string pfx = str(g["prefix"]) != "" ? str(g["prefix"]) : await games_dir() + "/Wine"
+        os.make_dir(pfx)
+        a.add("WINEPREFIX=" + pfx)
+        if await which("umu-run") != "":
+            a.add("GAMEID=umu-default")
+            a.add("umu-run")
+        else:
+            a.add("wine")
+        a.add(exe)
+        return { "cmd": "env", "args": a.concat(extra) }
+    # ROM: el emulador elegido o el primero que declare esa plataforma.
+    List<Json> emus = []
+    if g["emulator_id"] != null:
+        emus = await sqlite.query("select * from emulators where id = ?", int(g["emulator_id"]))
+    if len(emus) == 0:
+        emus = await sqlite.query("select * from emulators where ',' || platforms || ',' like ? order by detected, id", "%," + str(g["platform"]) + ",%")
+    if len(emus) == 0:
+        return { "error": "No hay ningún emulador para " + str(g["platform"]) + ". Añade uno en Emuladores." }
+    Json e = emus[0]
+    List<string> a = []
+    # Pantalla completa (Ajustes, activado por defecto) con la opción que entienda cada emulador.
+    Json preset = preset_of(e)
+    if preset != null and await setting("emu_fullscreen") != "0":
+        for string t in preset["fs"]:
+            a.add(t)
+    for string t in json.parse(str(e["args"])):
+        if t == "{rom}":
+            a.add(is_win() ? winpath(exe) : exe)
+        else if t == "{core}":
+            string core = find_core(str(g["platform"]), str(e["flatpak"]), str(e["exec"]))
+            if core == "":
+                return { "error": "RetroArch no tiene ningún núcleo instalado para " + str(g["platform"]) + "." }
+            a.add(is_win() ? winpath(core) : core)
+        else:
+            a.add(t)
+    a = a.concat(extra)
+    if is_win():
+        # shortcut: en Windows cada emulador tiene su propio modo portátil (un fichero o carpeta junto al .exe); sin hacer.
+        return { "cmd": winpath(str(e["exec"])), "args": a }
+    List<string> envs = await emu_env(e)
+    if str(e["flatpak"]) != "":
+        List<string> fa = ["run", "--filesystem=" + os.path_dirname(exe), "--filesystem=" + await emu_home(e)]
+        for string v in envs:
+            fa.add("--env=" + v)
+        fa.add(str(e["flatpak"]))
+        return { "cmd": "flatpak", "args": fa.concat(a) }
+    envs.add(str(e["exec"]))
+    return { "cmd": "env", "args": envs.concat(a) }
+
+# Carpeta portátil de un emulador: la suya si está en la biblioteca (Emuladores/eden), si no Emuladores/<nombre>.
+fn string emu_home(Json e):
+    string lib = await games_dir()
+    string ex = str(e["exec"])
+    if ex.starts_with(lib + "/Emuladores/"):
+        return os.path_dirname(ex)
+    return lib + "/Emuladores/" + slugify(str(e["name"]))
+
+# Configuración, datos y caché del emulador dentro de su carpeta (XDG: Eden, Dolphin, PCSX2, RetroArch… lo respetan).
+fn List<string> emu_env(Json e):
+    string h = await emu_home(e)
+    List<string> out = []
+    for string k in ["config", "data", "cache"]:
+        os.make_dir(h + "/" + k)
+    out.add("XDG_CONFIG_HOME=" + h + "/config")
+    out.add("XDG_DATA_HOME=" + h + "/data")
+    out.add("XDG_CACHE_HOME=" + h + "/cache")
+    return out
+
+post endpoint("/api/games/:id/play", int id):
+    require api_ok() else status(401)
+    List<Json> rows = await sqlite.query("select * from games where id = ?", id)
+    require len(rows) > 0 else status(404)
+    Json g = rows[0]
+    List<Json> busy = await sqlite.query("select 1 from running where game_id = ?", id)
+    require len(busy) == 0 else status(409, "ya se está ejecutando")
+    await sqlite.exec("update games set lastplayed = ? where id = ?", time.now_seconds(), id)
+    if str(g["kind"]) == "lutris":
+        await os.run("setsid", ["-f", "sh", "-c", "exec > /dev/null 2>&1 < /dev/null; exec lutris lutris:rungameid/\"$0\"", str(int(g["lutris_id"]))])
+        return { "ok": true }
+    require os.path_exists(str(g["exe"])) else { "error": "No se encuentra " + str(g["exe"]) }.status(422)
+    Json c = await launch_command(g)
+    require c["error"] == null else c.status(422)
+    os.make_dir("data/logs")
+    string logf = os.path_abs("data/logs/" + str(id) + ".log")
+    string cwd = str(g["workdir"]) != "" ? str(g["workdir"]) : os.path_dirname(str(g["exe"]))
+    # Sesión propia (setsid): DETENER mata el grupo entero, también lo que lance por debajo (el AppImage monta y
+    # arranca el emulador real; Wine arranca wineserver y el .exe). El pid del grupo queda en data/logs/<id>.pid.
+    # (En Windows no hay sesiones: se lanza directo y DETENER termina ese proceso.)
+    int h = 0
+    if is_win():
+        h = proc.start(str(c["cmd"]), c["args"], { "stdout": "null", "stderr": logf, "cwd": winpath(cwd) })
+    else:
+        List<string> wrap = ["-w", "sh", "-c", "echo $$ > \"$0\"; exec \"$@\"", os.path_abs("data/logs/" + str(id) + ".pid"), str(c["cmd"])]
+        h = proc.start("setsid", wrap.concat(c["args"]), { "stdout": "null", "stderr": logf, "cwd": cwd })
+    # Un emulador que no arranca (ROM rota, falta firmware o claves) suele morir en el primer segundo: se avisa con su log.
+    Json code = await proc.wait(h, 1500)
+    if code != null and int(code) != 0:
+        proc.close(h)
+        string tail = await os.read_file(logf)
+        return { "error": "Ha terminado con código " + str(code), "log": tail.slice(-1500) }.status(422)
+    if code != null:
+        proc.close(h)
+        return { "ok": true }
+    await sqlite.exec("insert into running(game_id, handle, started) values(?,?,?)", id, h, time.now_seconds())
+    state.incr("run_rev")
+    return { "ok": true, "running": true }
+
+post endpoint("/api/games/:id/stop", int id):
+    require api_ok() else status(401)
+    List<Json> rows = await sqlite.query("select handle from running where game_id = ?", id)
+    require len(rows) > 0 else status(404)
+    if is_win():
+        proc.kill(int(rows[0]["handle"]))
+        return status(204)
+    string pidf = "data/logs/" + str(id) + ".pid"
+    require os.path_exists(pidf) else status(404)
+    string pgid = (await os.read_file(pidf)).trim()
+    require pgid != "" and int(pgid) > 1 else status(500)
+    await os.run("kill", ["-TERM", "--", "-" + pgid])
+    return status(204)
+
+every "1s":
+    List<Json> rows = await sqlite.query("select * from running")
+    for Json r in rows:
+        Json code = null
+        bool gone = false
+        try:
+            code = await proc.wait(int(r["handle"]), 0)
+        catch e:
+            gone = true
+        if code != null or gone:
+            if not gone:
+                proc.close(int(r["handle"]))
+            float hours = (time.now_seconds() - int(r["started"])) / 3600.0
+            await sqlite.exec("update games set playtime = playtime + ?, lastplayed = ? where id = ?", hours, time.now_seconds(), int(r["game_id"]))
+            await sqlite.exec("delete from running where game_id = ?", int(r["game_id"]))
+            state.incr("run_rev")
+
+# Avisos en tiempo real: un evento "run" cada vez que un juego arranca o termina (la página recarga entonces).
+# La página lo lee con fetch, que sí puede mandar la cabecera del token (EventSource no).
+sse endpoint("/api/live"):
+    if not api_ok():
+        return
+    int seen = int(state.get("run_rev", 0))
+    int tick = 0
+    while sse.open:
+        await sleep(250)
+        int now = int(state.get("run_rev", 0))
+        if now != seen:
+            seen = now
+            sse.send("run", str(now))
+        tick = tick + 1
+        if tick % 60 == 0:
+            sse.ping("keepalive")

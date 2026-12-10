@@ -1,0 +1,89 @@
+# lutris.lux — importa la biblioteca de Lutris y detecta los emuladores instalados.
+#
+# La base de datos de Lutris (pga.db) se lee con el cliente sqlite3 en modo solo lectura: Prisma Arcade nunca
+# escribe en ella. Lutris sigue siendo quien instala, configura (Wine, DXVK…) y lanza esos juegos.
+
+fn string lutris_dir():
+    return home() + "/.local/share/lutris"
+
+fn void lutris_sync():
+    if is_win():
+        return
+    string db = lutris_dir() + "/pga.db"
+    if not os.path_exists(db):
+        return
+    Json r = await os.run("sqlite3", ["-readonly", "-json", db,
+        "select id, name, slug, coalesce(platform, '') as platform, coalesce(playtime, 0) as playtime, coalesce(lastplayed, 0) as lastplayed from games where installed = 1"])
+    if int(r["status"]) != 0:
+        log.warn("lutris: no se pudo leer pga.db: " + str(r["stderr"]))
+        return
+    string out = str(r["stdout"]).trim()
+    List<Json> rows = out == "" ? [] : json.parse(out)
+    List<int> ids = []
+    for Json g in rows:
+        int lid = int(g["id"])
+        ids.add(lid)
+        string platform = str(g["platform"]) == "" ? "Windows" : str(g["platform"])
+        List<Json> have = await sqlite.query("select id from games where lutris_id = ?", lid)
+        if len(have) == 0:
+            await sqlite.exec("insert into games(name, platform, kind, lutris_id, lutris_slug, playtime, lastplayed) values(?,?,'lutris',?,?,?,?)",
+                str(g["name"]), platform, lid, str(g["slug"]), float(g["playtime"]), int(g["lastplayed"]))
+        else:
+            # max(): una partida lanzada desde Prisma Arcade ya puso lastplayed antes de que Lutris lo guarde.
+            await sqlite.exec("update games set name = ?, platform = ?, lutris_slug = ?, playtime = ?, lastplayed = max(lastplayed, ?) where lutris_id = ?",
+                str(g["name"]), platform, str(g["slug"]), float(g["playtime"]), int(g["lastplayed"]), lid)
+    # Desinstalado o borrado en Lutris: fuera de la biblioteca.
+    if len(ids) == 0:
+        await sqlite.exec("delete from games where kind = 'lutris'")
+    else:
+        await sqlite.exec("delete from games where kind = 'lutris' and lutris_id not in (?)", ids)
+
+every "2m":
+    await lutris_sync()
+
+post endpoint("/api/lutris/sync"):
+    require api_ok() else status(401)
+    await lutris_sync()
+    return status(204)
+
+# Abre Lutris (para instalar juegos de sus fuentes o configurar Wine de uno).
+post endpoint("/api/lutris/open"):
+    require api_ok() else status(401)
+    require not is_win() else status(404)
+    await os.run("setsid", ["-f", "sh", "-c", "exec > /dev/null 2>&1 < /dev/null; exec lutris"])
+    return status(204)
+
+# Busca en el PATH y en Flatpak los emuladores conocidos que aún no estén en la lista.
+fn void detect_emulators():
+    List<string> flatpaks = []
+    if not is_win():
+        Json fl = await os.run("sh", ["-c", "flatpak list --app --columns=application 2>/dev/null || true"])
+        flatpaks = str(fl["stdout"]).split("\n")
+    for Json e in known_emulators():
+        string found = ""
+        string fp = ""
+        for string b in e["bins"]:
+            if found == "":
+                found = await which(b)
+        if found == "" and str(e["flatpak"]) != "" and flatpaks.contains(str(e["flatpak"])):
+            found = "flatpak:" + str(e["flatpak"])
+            fp = str(e["flatpak"])
+        if found != "":
+            await sqlite.exec("insert or ignore into emulators(name, exec, flatpak, args, platforms, detected) values(?,?,?,?,?,1)",
+                str(e["name"]), found, fp, json.stringify(e["args"]), str(e["platforms"]))
+
+# Ruta del núcleo de RetroArch para una plataforma ("" si no hay ninguno instalado). En Windows los núcleos
+# son .dll en la carpeta cores/ junto a retroarch.exe.
+fn string find_core(string platform, string flatpak, string exec):
+    List<string> dirs = [home() + "/.config/retroarch/cores", "/usr/lib/x86_64-linux-gnu/libretro", "/usr/lib/libretro", "/usr/lib64/libretro"]
+    string ext = ".so"
+    if flatpak != "":
+        dirs = [home() + "/.var/app/" + flatpak + "/config/retroarch/cores"]
+    if is_win():
+        dirs = [os.path_dirname(exec) + "/cores", os.getenv("APPDATA", "") + "/RetroArch/cores"]
+        ext = ".dll"
+    for string c in retroarch_cores(platform):
+        for string d in dirs:
+            if os.path_exists(d + "/" + c + ext):
+                return d + "/" + c + ext
+    return ""

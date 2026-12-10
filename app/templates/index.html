@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Prisma Arcade</title>
+<script>try { document.documentElement.classList.toggle("glass", localStorage.getItem("prismaGlass") !== "0"); } catch {}</script>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="app">
+  <header id="top">
+    <div class="hist">
+      <button id="back" class="ghost" title="Atrás" aria-label="Atrás">‹</button>
+      <button id="fwd" class="ghost" title="Adelante" aria-label="Adelante">›</button>
+    </div>
+    <nav id="tabs">
+      <button data-tab="library" class="on">BIBLIOTECA</button>
+      <button data-tab="emus">EMULADORES</button>
+      <button data-tab="settings">AJUSTES</button>
+    </nav>
+    <div class="top-right">
+    </div>
+  </header>
+
+  <div id="body">
+    <aside id="side">
+      <div class="side-head">
+        <button id="home-btn" class="home on">Inicio</button>
+        <button id="grid-btn" class="sq" title="Cuadrícula" aria-label="Cuadrícula">▦</button>
+      </div>
+      <div class="side-filter">
+        <select id="filter" aria-label="Filtro"></select>
+      </div>
+      <div class="side-search">
+        <span aria-hidden="true">⌕</span>
+        <input id="search" type="search" placeholder="Buscar" aria-label="Buscar">
+      </div>
+      <div id="side-list"></div>
+    </aside>
+
+    <main id="main">
+      <section id="view-home" class="view on"></section>
+      <section id="view-game" class="view"></section>
+      <section id="view-emus" class="view"></section>
+      <section id="view-settings" class="view">
+        <div class="page">
+          <h1>Ajustes</h1>
+          <h2>Apariencia</h2>
+          <label class="row"><span>Ventana transparente</span><input id="glass-toggle" type="checkbox" class="switch"></label>
+          <label class="row glass-only"><span>Opacidad del fondo</span><input id="glass-opacity" type="range" min="10" max="95" step="1"></label>
+          <label class="row glass-only"><span>Desenfocar lo que hay detrás (KDE / Windows 11)</span><input id="glass-blur" type="checkbox" class="switch"></label>
+          <label class="row glass-only blur-only linux-only"><span>Intensidad del desenfoque</span><input id="glass-blur-strength" type="range" min="1" max="15" step="1"></label>
+          <h2>Emuladores</h2>
+          <label class="row"><span>Abrir los juegos de emulador en pantalla completa</span><input id="emu-fullscreen" type="checkbox" class="switch"></label>
+          <h2>Carpeta de Prisma Arcade</h2>
+          <p class="muted">Aquí está todo: los juegos y emuladores copiados, su configuración y partidas, el prefijo de Wine y los datos de la app (.prisma).
+          Para llevártelo a otro disco o a otra máquina, copia la carpeta entera y elígela aquí; las rutas se corrigen solas al volver a abrir.
+          Los juegos de Lutris se quedan donde Lutris los instaló.</p>
+          <div class="row"><input id="games-dir" class="text" autocomplete="off"><button id="games-dir-pick" class="btn">Elegir…</button>
+            <button id="games-dir-save" class="btn primary">Guardar</button></div>
+          <h2>Imágenes de Internet</h2>
+          <p class="muted">Carátulas, cabeceras y logos se buscan solos: en Steam para los juegos de PC y en libretro-thumbnails para las ROMs clásicas
+          (por el nombre del fichero). Con una clave gratuita de <b>SteamGridDB</b> (steamgriddb.com → Preferencias → API) se encuentran también los de
+          Switch, Wii U, PS3 y cualquier otro.</p>
+          <div class="row"><input id="sgdb-key" class="text" type="password" placeholder="Clave de la API de SteamGridDB" autocomplete="off">
+            <button id="sgdb-save" class="btn primary">Guardar</button></div>
+          <div class="row"><span>Volver a buscar las imágenes que faltan</span><button id="art-retry" class="btn">Buscar</button></div>
+          <div class="linux-only">
+          <h2>Lutris</h2>
+          <p class="muted">Los juegos instalados en Lutris aparecen solos en la biblioteca y se lanzan con Lutris (Wine, DXVK y runners incluidos). Para instalar uno nuevo desde sus fuentes, ábrelo:</p>
+          <div class="row"><button id="open-lutris" class="btn">Abrir Lutris</button></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <footer id="bottom">
+    <button id="add-game" class="foot-btn"><span class="plus">＋</span> Añadir un juego</button>
+    <div id="status"></div>
+    <div id="running-count"></div>
+  </footer>
+</div>
+
+<div id="menu" class="menu" hidden></div>
+
+<dialog id="game-dialog">
+  <form method="dialog" id="game-form">
+    <h2 id="game-dialog-title">Añadir un juego</h2>
+    <div class="tabs-mini" id="add-mode">
+      <button type="button" data-mode="one" class="on">Un juego</button>
+      <button type="button" data-mode="scan">Carpeta de ROMs</button>
+    </div>
+    <label class="mode-one">Nombre<input name="name" autocomplete="off"></label>
+    <label>Plataforma<select name="platform"></select></label>
+    <label class="mode-one"><span id="exe-label">Ejecutable</span>
+      <span class="pick"><input name="exe" autocomplete="off"><button type="button" class="btn" data-pick="exe">Elegir…</button></span></label>
+    <label class="mode-scan">Carpeta<span class="pick"><input name="dir" autocomplete="off"><button type="button" class="btn" data-pick="dir">Elegir…</button></span></label>
+    <label class="rom-only">Emulador<select name="emulator_id"></select></label>
+    <details class="mode-one">
+      <summary>Avanzado</summary>
+      <label>Argumentos extra<input name="args" autocomplete="off" placeholder="-fullscreen"></label>
+      <label class="win-only">Prefijo de Wine<input name="prefix" autocomplete="off" placeholder="(por defecto)"></label>
+      <label>Carpeta de trabajo<input name="workdir" autocomplete="off" placeholder="(la del ejecutable)"></label>
+    </details>
+    <div id="copy-box" class="copy-box">
+      <label class="inline"><input type="checkbox" name="copy_on" checked> <span id="copy-label">Copiar a la biblioteca de Prisma Arcade</span></label>
+      <select name="copy_mode" class="mode-one"></select>
+      <p id="copy-note" class="muted small"></p>
+    </div>
+    <label class="mode-one">Carátula vertical<span class="pick"><input name="cover" autocomplete="off" placeholder="(ninguna)"><button type="button" class="btn" data-pick="cover">Elegir…</button></span></label>
+    <label class="mode-one">Imagen de cabecera<span class="pick"><input name="hero" autocomplete="off" placeholder="(la carátula)"><button type="button" class="btn" data-pick="hero">Elegir…</button></span></label>
+    <p id="game-error" class="error"></p>
+    <div class="actions">
+      <button type="button" class="btn" value="cancel" id="game-cancel">Cancelar</button>
+      <button type="submit" class="btn primary" id="game-save">Añadir</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="emu-dialog">
+  <form method="dialog" id="emu-form">
+    <h2 id="emu-dialog-title">Añadir emulador</h2>
+    <label>Binario o AppImage<span class="pick"><input name="exec" autocomplete="off"><button type="button" class="btn" data-pick="exec">Elegir…</button></span></label>
+    <label>Nombre<input name="name" autocomplete="off" placeholder="(se deduce del fichero)"></label>
+    <label>Argumentos <small class="muted">lista JSON; {rom} es el juego</small><input name="args" autocomplete="off" placeholder='["-g", "{rom}"]'></label>
+    <fieldset><legend>Plataformas</legend><div id="emu-platforms" class="checks"></div></fieldset>
+    <div id="emu-copy-box" class="copy-box">
+      <label class="inline"><input type="checkbox" name="copy_on" checked> <span>Copiar a la biblioteca de Prisma Arcade</span></label>
+      <select name="copy_mode"></select>
+      <p id="emu-copy-note" class="muted small"></p>
+    </div>
+    <p id="emu-error" class="error"></p>
+    <div class="actions">
+      <button type="button" class="btn" id="emu-cancel">Cancelar</button>
+      <button type="submit" class="btn primary" id="emu-save">Guardar</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="cat-dialog">
+  <form method="dialog" id="cat-form">
+    <h2 id="cat-title">Categorías</h2>
+    <div id="cat-list" class="cat-list"></div>
+    <div class="row"><input id="cat-new" class="text" autocomplete="off" placeholder="Nueva categoría (p. ej. Cooperativo, Por terminar…)" maxlength="60">
+      <button type="button" class="btn" id="cat-add">Crear</button></div>
+    <div class="actions">
+      <button type="button" class="btn" id="cat-cancel">Cancelar</button>
+      <button type="submit" class="btn primary">Guardar</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="ask-dialog">
+  <form method="dialog">
+    <h2 id="ask-title"></h2>
+    <p id="ask-text" class="muted"></p>
+    <label class="inline" id="ask-check-row"><input type="checkbox" id="ask-check"> <span id="ask-check-label"></span></label>
+    <div class="actions">
+      <button type="button" class="btn" id="ask-cancel">Cancelar</button>
+      <button type="submit" class="btn primary" id="ask-ok">Aceptar</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" hidden></div>
+<script src="/static/main.js"></script>
+</body>
+</html>

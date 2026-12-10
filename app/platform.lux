@@ -1,0 +1,113 @@
+# platform.lux — lo que cambia entre Linux y Windows.
+#
+# Dentro de la app las rutas van siempre con "/" (también en Windows, que las acepta); a los programas de
+# Windows se les pasan con "\" (winpath). En Windows no hay Lutris ni Flatpak, los juegos de Linux van por WSL,
+# copiar es robocopy y la papelera es la Papelera de reciclaje (PowerShell).
+
+fn bool is_win():
+    return os.name() == "windows"
+
+fn string home():
+    string h = os.getenv("HOME", "")
+    if h == "" and is_win():
+        h = os.getenv("USERPROFILE", "")
+    return npath(h)
+
+# Ruta con "/" (las de los diálogos de Windows llegan con "\").
+fn string npath(string p):
+    return is_win() ? p.replace("\\", "/") : p
+
+fn string winpath(string p):
+    return p.replace("/", "\\")
+
+# Para el `wsl` de Windows: C:/Juegos/x.sh → /mnt/c/Juegos/x.sh
+fn string wslpath(string p):
+    string n = npath(p)
+    if len(n) >= 2 and n.slice(1, 2) == ":":
+        return "/mnt/" + n.slice(0, 1).lower() + n.slice(2)
+    return n
+
+# Un argumento de PowerShell entre comillas simples ('' es la comilla escapada).
+fn string ps_quote(string s):
+    return "'" + s.replace("'", "''") + "'"
+
+fn Json powershell(string script):
+    return await os.run("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], { "timeout_ms": 120000 })
+
+# ¿Existe este programa en el PATH? Devuelve su ruta o "".
+fn string which(string name):
+    if is_win():
+        Json r = await os.run("where", [name])
+        return int(r["status"]) == 0 ? npath(str(r["stdout"]).split("\n")[0].trim()) : ""
+    Json r = await os.run("sh", ["-c", "command -v \"$0\"", name])
+    return int(r["status"]) == 0 ? str(r["stdout"]).trim() : ""
+
+# Abre una carpeta en el gestor de archivos.
+fn void open_folder(string dir):
+    if is_win():
+        await os.run("explorer", [winpath(dir)])
+    else:
+        await os.run("setsid", ["-f", "xdg-open", dir])
+
+# Manda un fichero o carpeta a la papelera (recuperable). Devuelve "" o el error.
+fn string to_trash(string path):
+    Json r = null
+    if is_win():
+        string p = ps_quote(winpath(path))
+        r = await powershell("Add-Type -AssemblyName Microsoft.VisualBasic; if (Test-Path -LiteralPath " + p + " -PathType Container) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(" + p + ", 'OnlyErrorDialogs', 'SendToRecycleBin') } else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(" + p + ", 'OnlyErrorDialogs', 'SendToRecycleBin') }")
+    else:
+        r = await os.run("gio", ["trash", "--", path])
+    return int(r["status"]) == 0 ? "" : str(r["stderr"]).trim()
+
+# Tamaño en bytes de un fichero o carpeta (-1 si no se puede).
+fn int size_of(string path):
+    if is_win():
+        if os.is_file(path):
+            return os.file_size(path)
+        if not os.is_dir(path):
+            return -1
+        int total = 0
+        for string rel in os.list_dir(path, true):
+            string f = path + "/" + npath(rel)
+            if os.is_file(f):
+                total = total + os.file_size(f)
+        return total
+    Json r = await os.run("du", ["-sb", path])
+    if int(r["status"]) != 0:
+        return -1
+    return int(str(r["stdout"]).split("\t")[0])
+
+# Descarga con el curl del sistema (Windows 10/11 lo trae): sin depender de libcurl en el binario.
+fn bool fetch_to(string url, string dest, List<string> headers):
+    List<string> args = ["-sfL", "--max-time", "30", "-o", dest + ".part"]
+    for string h in headers:
+        args.add("-H")
+        args.add(h)
+    args.add(url)
+    Json r = await os.run("curl", args, { "timeout_ms": 40000 })
+    if int(r["status"]) == 0 and os.file_size(dest + ".part") > 1000:
+        await os.move(dest + ".part", dest)
+        return true
+    if os.path_exists(dest + ".part"):
+        os.remove_file(dest + ".part")
+    return false
+
+fn Json fetch_json(string url, List<string> headers):
+    List<string> args = ["-sfL", "--max-time", "15"]
+    for string h in headers:
+        args.add("-H")
+        args.add(h)
+    args.add(url)
+    Json r = await os.run("curl", args, { "timeout_ms": 20000 })
+    if int(r["status"]) != 0:
+        return null
+    try:
+        return json.parse(str(r["stdout"]))
+    catch e:
+        return null
+
+# Quita los n últimos caracteres. Sobre la lista de caracteres: en una cadena len() cuenta bytes y slice()
+# caracteres, y con una "ñ" o una "á" en una ruta se comía una letra de más.
+fn string drop_end(string s, int n):
+    List<string> cs = s.split("")
+    return cs.slice(0, len(cs) - n).join("")

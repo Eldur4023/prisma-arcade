@@ -1,0 +1,52 @@
+# categories.lux — categorías propias (como las colecciones de Steam): las crea el usuario y un juego puede
+# estar en varias. La página agrupa y filtra con ellas; aquí solo se guardan.
+
+on start:
+    await sqlite.exec("create table if not exists categories(id integer primary key autoincrement, name text not null unique collate nocase)")
+    await sqlite.exec("create table if not exists game_categories(game_id integer not null, category_id integer not null, primary key(game_id, category_id))")
+    # Juegos que ya no existen (borrados, o quitados de Lutris).
+    await sqlite.exec("delete from game_categories where game_id not in (select id from games) or category_id not in (select id from categories)")
+
+get endpoint("/api/categories"):
+    require api_ok() else status(401)
+    return await sqlite.query("select id, name from categories order by name collate nocase")
+
+fn string category_name():
+    string name = form("name", "").trim()
+    if name == "" or len(name) > 60:
+        abort(400, "El nombre de la categoría no puede estar vacío")
+    return name
+
+post endpoint("/api/categories"):
+    require api_ok() else status(401)
+    string name = category_name()
+    List<Json> dup = await sqlite.query("select id from categories where name = ?", name)
+    require len(dup) == 0 else status(409, "Ya hay una categoría con ese nombre")
+    await sqlite.exec("insert into categories(name) values(?)", name)
+    return { "id": await sqlite.last_id(), "name": name }
+
+post endpoint("/api/categories/:id/rename", int id):
+    require api_ok() else status(401)
+    string name = category_name()
+    List<Json> dup = await sqlite.query("select id from categories where name = ? and id != ?", name, id)
+    require len(dup) == 0 else status(409, "Ya hay una categoría con ese nombre")
+    await sqlite.exec("update categories set name = ? where id = ?", name, id)
+    return status(204)
+
+# Borrar una categoría no toca los juegos: solo deja de agruparlos.
+post endpoint("/api/categories/:id/delete", int id):
+    require api_ok() else status(401)
+    await sqlite.exec("delete from game_categories where category_id = ?", id)
+    await sqlite.exec("delete from categories where id = ?", id)
+    return status(204)
+
+# Las categorías de un juego, enteras: ids separados por comas ("" = ninguna).
+post endpoint("/api/games/:id/categories", int id):
+    require api_ok() else status(401)
+    List<Json> g = await sqlite.query("select id from games where id = ?", id)
+    require len(g) > 0 else status(404)
+    await sqlite.exec("delete from game_categories where game_id = ?", id)
+    for string c in form("ids", "").split(","):
+        if c.trim() != "":
+            await sqlite.exec("insert or ignore into game_categories(game_id, category_id) select ?, id from categories where id = ?", id, int(c.trim()))
+    return status(204)

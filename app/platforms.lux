@@ -1,0 +1,95 @@
+# platforms.lux — plataformas, extensiones de ROM y emuladores conocidos.
+#
+# Un emulador conocido se reconoce por el nombre de su binario o AppImage (eden, yuzu, ryujinx…) o por su id
+# de Flatpak; de ahí salen sus plataformas y sus argumentos. Cualquier otro se añade a mano con args propios.
+
+fn List<Json> platforms():
+    return [
+        { "name": "Windows", "exts": ["exe", "bat", "msi", "lnk"] },
+        { "name": "Linux", "exts": ["sh", "appimage", "x86_64", "bin"] },
+        { "name": "Nintendo Switch", "exts": ["nsp", "xci", "nca", "nro", "nso"] },
+        { "name": "Wii U", "exts": ["wud", "wux", "rpx", "wua"] },
+        { "name": "Wii", "exts": ["wbfs", "rvz", "iso", "ciso", "wad", "gcz"] },
+        { "name": "GameCube", "exts": ["rvz", "iso", "gcm", "gcz", "ciso"] },
+        { "name": "Nintendo 3DS", "exts": ["3ds", "cia", "cci", "cxi", "3dsx"] },
+        { "name": "Nintendo DS", "exts": ["nds", "dsi"] },
+        { "name": "Nintendo 64", "exts": ["n64", "z64", "v64"] },
+        { "name": "Game Boy Advance", "exts": ["gba"] },
+        { "name": "Game Boy", "exts": ["gb", "gbc"] },
+        { "name": "Super Nintendo", "exts": ["sfc", "smc"] },
+        { "name": "NES", "exts": ["nes", "fds"] },
+        { "name": "PlayStation 3", "exts": ["pkg", "iso", "bin"] },
+        { "name": "PlayStation 2", "exts": ["iso", "chd", "cso", "gz", "bin"] },
+        { "name": "PlayStation", "exts": ["cue", "chd", "pbp", "m3u", "iso", "bin"] },
+        { "name": "PSP", "exts": ["iso", "cso", "pbp", "chd"] },
+        { "name": "Xbox", "exts": ["iso", "xiso"] },
+        { "name": "Dreamcast", "exts": ["gdi", "cdi", "chd"] },
+        { "name": "Mega Drive", "exts": ["md", "gen", "smd", "bin"] },
+        { "name": "Arcade", "exts": ["zip", "7z"] }
+    ]
+
+# key: lo que se busca en el nombre del fichero (en minúsculas). bins: comandos que se buscan en el PATH.
+# fs: opciones para abrir el juego en pantalla completa (van delante de args; [] si el emulador no tiene).
+fn List<Json> known_emulators():
+    return [
+        { "key": "eden", "fs": ["-f"], "name": "Eden", "bins": ["eden"], "flatpak": "", "args": ["-g", "{rom}"], "platforms": "Nintendo Switch" },
+        { "key": "citron", "fs": ["-f"], "name": "Citron", "bins": ["citron"], "flatpak": "", "args": ["-g", "{rom}"], "platforms": "Nintendo Switch" },
+        { "key": "sudachi", "fs": ["-f"], "name": "Sudachi", "bins": ["sudachi"], "flatpak": "", "args": ["-g", "{rom}"], "platforms": "Nintendo Switch" },
+        { "key": "yuzu", "fs": ["-f"], "name": "yuzu", "bins": ["yuzu"], "flatpak": "", "args": ["-g", "{rom}"], "platforms": "Nintendo Switch" },
+        { "key": "ryujinx", "fs": ["--fullscreen"], "name": "Ryujinx", "bins": ["ryujinx", "Ryujinx"], "flatpak": "io.github.ryubing.Ryujinx", "args": ["{rom}"], "platforms": "Nintendo Switch" },
+        { "key": "cemu", "fs": ["-f"], "name": "Cemu", "bins": ["cemu", "Cemu"], "flatpak": "info.cemu.Cemu", "args": ["-g", "{rom}"], "platforms": "Wii U" },
+        { "key": "dolphin", "fs": ["-C", "Dolphin.Display.Fullscreen=True"], "name": "Dolphin", "bins": ["dolphin-emu"], "flatpak": "org.DolphinEmu.dolphin-emu", "args": ["-b", "-e", "{rom}"], "platforms": "Wii,GameCube" },
+        { "key": "azahar", "fs": ["-f"], "name": "Azahar", "bins": ["azahar", "citra-qt", "lime3ds-gui"], "flatpak": "org.azahar_emu.Azahar", "args": ["{rom}"], "platforms": "Nintendo 3DS" },
+        { "key": "melonds", "fs": ["-f"], "name": "melonDS", "bins": ["melonDS"], "flatpak": "net.kuribo64.melonDS", "args": ["{rom}"], "platforms": "Nintendo DS" },
+        { "key": "mgba", "fs": ["-f"], "name": "mGBA", "bins": ["mgba-qt", "mgba"], "flatpak": "io.mgba.mGBA", "args": ["{rom}"], "platforms": "Game Boy Advance,Game Boy" },
+        { "key": "simple64", "fs": [], "name": "simple64", "bins": ["simple64-gui"], "flatpak": "io.github.simple64.simple64", "args": ["{rom}"], "platforms": "Nintendo 64" },
+        { "key": "rpcs3", "fs": ["--fullscreen"], "name": "RPCS3", "bins": ["rpcs3"], "flatpak": "net.rpcs3.RPCS3", "args": ["--no-gui", "{rom}"], "platforms": "PlayStation 3" },
+        { "key": "pcsx2", "fs": ["-fullscreen"], "name": "PCSX2", "bins": ["pcsx2-qt", "pcsx2"], "flatpak": "net.pcsx2.PCSX2", "args": ["-batch", "--", "{rom}"], "platforms": "PlayStation 2" },
+        { "key": "duckstation", "fs": ["-fullscreen"], "name": "DuckStation", "bins": ["duckstation-qt"], "flatpak": "org.duckstation.DuckStation", "args": ["-batch", "--", "{rom}"], "platforms": "PlayStation" },
+        { "key": "ppsspp", "fs": ["--fullscreen"], "name": "PPSSPP", "bins": ["PPSSPPSDL", "PPSSPPQt", "ppsspp"], "flatpak": "org.ppsspp.PPSSPP", "args": ["{rom}"], "platforms": "PSP" },
+        { "key": "xemu", "fs": ["-full-screen"], "name": "xemu", "bins": ["xemu"], "flatpak": "app.xemu.xemu", "args": ["-dvd_path", "{rom}"], "platforms": "Xbox" },
+        { "key": "flycast", "fs": ["-config", "window:fullscreen=yes"], "name": "Flycast", "bins": ["flycast"], "flatpak": "org.flycast.Flycast", "args": ["{rom}"], "platforms": "Dreamcast" },
+        { "key": "retroarch", "fs": ["-f"], "name": "RetroArch", "bins": ["retroarch"], "flatpak": "org.libretro.RetroArch", "args": ["-L", "{core}", "{rom}"],
+          "platforms": "Nintendo 64,Game Boy Advance,Game Boy,Super Nintendo,NES,PlayStation,Mega Drive,Nintendo DS,Arcade" }
+    ]
+
+# Núcleos de RetroArch por plataforma, por orden de preferencia.
+fn List<string> retroarch_cores(string platform):
+    switch platform:
+        case "Nintendo 64":
+            return ["mupen64plus_next_libretro", "parallel_n64_libretro"]
+        case "Game Boy Advance":
+            return ["mgba_libretro", "vba_next_libretro", "gpsp_libretro"]
+        case "Game Boy":
+            return ["gambatte_libretro", "sameboy_libretro", "mgba_libretro"]
+        case "Super Nintendo":
+            return ["snes9x_libretro", "bsnes_libretro"]
+        case "NES":
+            return ["mesen_libretro", "nestopia_libretro", "fceumm_libretro"]
+        case "PlayStation":
+            return ["swanstation_libretro", "mednafen_psx_hw_libretro", "pcsx_rearmed_libretro"]
+        case "Mega Drive":
+            return ["genesis_plus_gx_libretro", "picodrive_libretro"]
+        case "Nintendo DS":
+            return ["melonds_libretro", "desmume_libretro"]
+        case "Arcade":
+            return ["fbneo_libretro", "mame_libretro"]
+    return []
+
+# El preset que corresponde a un fichero elegido a mano: por su nombre (Eden-Linux-v0.2.1-amd64.AppImage → eden).
+# El preset de un emulador de la lista: por su Flatpak, por el nombre del fichero o por el nombre que se le dio.
+fn Json preset_of(Json e):
+    for Json k in known_emulators():
+        if str(e["flatpak"]) != "" and str(k["flatpak"]) == str(e["flatpak"]):
+            return k
+    Json k = guess_emulator(str(e["exec"]))
+    if k != null:
+        return k
+    return guess_emulator(str(e["name"]))
+
+fn Json guess_emulator(string path):
+    string base = os.path_basename(path).lower()
+    for Json e in known_emulators():
+        if base.contains(str(e["key"])):
+            return e
+    return null

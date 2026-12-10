@@ -1,0 +1,190 @@
+# library.lux — la biblioteca: listado, alta, edición, carátulas y escaneo de carpetas de ROMs.
+
+# Ruta de la imagen `kind` (cover, hero, icon) de un juego, o "" si no tiene: la elegida a mano y, en los de
+# Lutris, la que Lutris ya descargó.
+fn string art_path(Json g, string kind):
+    string slug = str(g["lutris_slug"])
+    if kind == "cover":
+        if str(g["cover"]) != "" and os.path_exists(str(g["cover"])):
+            return str(g["cover"])
+        if slug != "" and os.path_exists(lutris_dir() + "/coverart/" + slug + ".jpg"):
+            return lutris_dir() + "/coverart/" + slug + ".jpg"
+    if kind == "hero":
+        if str(g["hero"]) != "" and os.path_exists(str(g["hero"])):
+            return str(g["hero"])
+        if slug != "" and os.path_exists(lutris_dir() + "/banners/" + slug + ".jpg"):
+            return lutris_dir() + "/banners/" + slug + ".jpg"
+    if kind == "logo" and str(g["logo"]) != "" and os.path_exists(str(g["logo"])):
+        return str(g["logo"])
+    if kind == "icon" and slug != "":
+        string p = home() + "/.local/share/icons/hicolor/128x128/apps/lutris_" + slug + ".png"
+        if os.path_exists(p):
+            return p
+    return ""
+
+fn Json game_row(Json g):
+    g["has_cover"] = art_path(g, "cover") != ""
+    g["has_hero"] = art_path(g, "hero") != ""
+    g["has_icon"] = art_path(g, "icon") != ""
+    g["has_logo"] = art_path(g, "logo") != ""
+    return g
+
+get endpoint("/api/games"):
+    require api_ok() else status(401)
+    List<Json> rows = await sqlite.query("""
+        select g.*, e.name as emulator_name, (r.game_id is not null) as running,
+               coalesce((select group_concat(category_id) from game_categories where game_id = g.id), '') as cats
+        from games g left join emulators e on e.id = g.emulator_id left join running r on r.game_id = g.id
+        where g.hidden = 0
+        order by lower(g.name)
+    """)
+    return rows.map(game_row)
+
+get endpoint("/api/meta"):
+    require api_ok() else status(401)
+    return { "os": os.name(), "platforms": platforms(), "known": known_emulators(),
+             "emulators": await sqlite.query("select * from emulators order by name") }
+
+# Las imágenes van en <img src>, que no lleva la cabecera del token: no son secretas.
+get endpoint("/art/:id/:kind", int id, string kind):
+    List<Json> rows = await sqlite.query("select * from games where id = ?", id)
+    require len(rows) > 0 else status(404)
+    string p = art_path(rows[0], kind)
+    require p != "" else status(404)
+    return send_file(p)
+
+# kind sale de la plataforma: Windows → .exe con Wine, Linux → ejecutable/AppImage, el resto → ROM.
+fn string kind_for(string platform):
+    if platform == "Windows":
+        return "windows"
+    if platform == "Linux":
+        return "native"
+    return "rom"
+
+# Un AppImage recién descargado no tiene permiso de ejecución.
+fn void make_runnable(string path):
+    if not is_win():
+        await os.run("chmod", ["u+x", path])
+
+post endpoint("/api/games"):
+    require api_ok() else status(401)
+    string name = form("name", "").trim()
+    string platform = form("platform", "")
+    string exe = npath(form("exe", ""))
+    require name != "" and platform != "" and exe != "" else status(400)
+    require os.path_exists(exe) else status(400, "no existe el fichero")
+    string kind = kind_for(platform)
+    if kind == "native":
+        await make_runnable(exe)
+    int emu = int(form("emulator_id", "0"))
+    string mode = form("copy", "none")
+    require mode == "none" or mode == "file" or mode == "folder" else status(400)
+    await sqlite.exec("insert into games(name, platform, kind, exe, args, workdir, prefix, emulator_id) values(?,?,?,?,?,?,?,?)",
+        name, platform, kind, exe, form("args", ""), npath(form("workdir", "")), npath(form("prefix", "")), emu > 0 ? emu : null)
+    int id = await sqlite.last_id()
+    string warn = mode == "none" ? "" : await queue_copy("games", id, name, exe, mode)
+    return { "id": id, "warning": warn }
+
+post endpoint("/api/games/:id/update", int id):
+    require api_ok() else status(401)
+    List<Json> rows = await sqlite.query("select kind from games where id = ?", id)
+    require len(rows) > 0 else status(404)
+    string name = form("name", "").trim()
+    require name != "" else status(400)
+    if str(rows[0]["kind"]) == "lutris":
+        # Nombre, plataforma y ejecutable los lleva Lutris; aquí solo lo de Prisma Arcade.
+        await sqlite.exec("update games set cover = ?, hero = ? where id = ?", npath(form("cover", "")), npath(form("hero", "")), id)
+        return status(204)
+    string platform = form("platform", "")
+    require platform != "" and form("exe", "") != "" else status(400)
+    int emu = int(form("emulator_id", "0"))
+    await sqlite.exec("update games set name = ?, platform = ?, kind = ?, exe = ?, args = ?, workdir = ?, prefix = ?, emulator_id = ?, cover = ?, hero = ? where id = ?",
+        name, platform, kind_for(platform), npath(form("exe", "")), form("args", ""), npath(form("workdir", "")), npath(form("prefix", "")), emu > 0 ? emu : null,
+        npath(form("cover", "")), npath(form("hero", "")), id)
+    return status(204)
+
+post endpoint("/api/games/:id/favorite", int id):
+    require api_ok() else status(401)
+    await sqlite.exec("update games set favorite = ? where id = ?", form("on", "") == "1" ? 1 : 0, id)
+    return status(204)
+
+# Un juego de Lutris solo se oculta (volvería en la próxima sincronización); el resto se borra. Con files=1 la copia
+# de la biblioteca (y solo ella: nada fuera de la carpeta de juegos) va a la papelera.
+post endpoint("/api/games/:id/delete", int id):
+    require api_ok() else status(401)
+    List<Json> rows = await sqlite.query("select copy_dest, copy_state from games where id = ?", id)
+    require len(rows) > 0 else status(404)
+    string dest = str(rows[0]["copy_dest"])
+    string lib = await games_dir()
+    if form("files", "") == "1" and dest.starts_with(lib + "/") and os.path_exists(dest) and str(rows[0]["copy_state"]) != "copying":
+        string err = await to_trash(dest)
+        require err == "" else { "error": "No se pudo mover a la papelera: " + err }.status(500)
+    await sqlite.exec("update games set hidden = 1 where id = ? and kind = 'lutris'", id)
+    await sqlite.exec("delete from games where id = ? and kind != 'lutris'", id)
+    await sqlite.exec("delete from game_categories where game_id = ? and game_id not in (select id from games)", id)
+    for string f in os.glob("data/art/" + str(id) + "-*"):
+        os.remove_file(f)
+    return status(204)
+
+post endpoint("/api/games/:id/folder", int id):
+    require api_ok() else status(401)
+    List<Json> rows = await sqlite.query("select kind, exe, lutris_id from games where id = ?", id)
+    require len(rows) > 0 else status(404)
+    string dir = os.path_dirname(str(rows[0]["exe"]))
+    if str(rows[0]["kind"]) == "lutris":
+        Json r = await os.run("sqlite3", ["-readonly", lutris_dir() + "/pga.db", "select coalesce(directory, '') from games where id = " + str(int(rows[0]["lutris_id"]))])
+        dir = str(r["stdout"]).trim()
+    require dir != "" and os.is_dir(dir) else status(404)
+    await open_folder(dir)
+    return status(204)
+
+# Diálogos nativos del sistema para elegir un fichero o una carpeta ("" si se cancela).
+post endpoint("/api/pick-file"):
+    require api_ok() else status(401)
+    return { "path": await window.open_file() }
+
+post endpoint("/api/pick-folder"):
+    require api_ok() else status(401)
+    return { "path": await window.open_folder() }
+
+# Añade de golpe las ROMs de una carpeta (con subcarpetas) para una plataforma. El nombre sale del fichero,
+# sin etiquetas: "Zelda (USA) [!].z64" → "Zelda". Lo que ya está en la biblioteca no se repite.
+post endpoint("/api/scan"):
+    require api_ok() else status(401)
+    string dir = npath(form("dir", ""))
+    string platform = form("platform", "")
+    require dir != "" and os.is_dir(dir) else status(400)
+    List<string> exts = []
+    for Json p in platforms():
+        if str(p["name"]) == platform:
+            for string x in p["exts"]:
+                exts.add("." + x)
+    require len(exts) > 0 and kind_for(platform) == "rom" else status(400)
+    int emu = int(form("emulator_id", "0"))
+    int added = 0
+    for string rel in os.list_dir(dir, true):
+        string path = dir + "/" + npath(rel)
+        if not exts.contains(os.path_ext(rel).lower()) or not os.is_file(path):
+            continue
+        List<Json> have = await sqlite.query("select 1 from games where exe = ?", path)
+        if len(have) > 0:
+            continue
+        string name = clean_name(os.path_basename(rel))
+        await sqlite.exec("insert into games(name, platform, kind, exe, emulator_id) values(?,?,'rom',?,?)",
+            name, platform, path, emu > 0 ? emu : null)
+        if form("copy", "") == "1":
+            await queue_copy("games", await sqlite.last_id(), name, path, "file")
+        added = added + 1
+    return { "added": added }
+
+fn string clean_name(string file):
+    string n = file
+    List<string> parts = n.split(".")
+    if len(parts) > 1:
+        n = parts.slice(0, len(parts) - 1).join(".")
+    for string open in ["(", "["]:
+        int i = n.index_of(open)
+        if i > 0:
+            n = n.slice(0, i)
+    n = n.replace("_", " ").trim()
+    return n == "" ? file : n

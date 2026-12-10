@@ -1,0 +1,17 @@
+# window.lux — ventana: desenfoque del escritorio detrás del cristal (KWin) y su intensidad.
+
+post endpoint("/api/window/blur"):
+    require api_ok() else status(401)
+    window.set_blur(form("on", "") == "1")
+    return status(204)
+
+# Intensidad (1-15): KWin no la admite por ventana, así que se cambia la global del efecto (kwinrc) y se recarga.
+post endpoint("/api/window/blur-strength"):
+    require api_ok() else status(401)
+    int n = int(form("value", "0"))
+    require n >= 1 and n <= 15 else status(400)
+    if is_win():
+        return status(204)
+    await os.run("sh", ["-c", "{ kwriteconfig6 \"$@\" || kwriteconfig5 \"$@\"; } && gdbus call --session -d org.kde.KWin -o /Effects -m org.kde.kwin.Effects.reconfigureEffect blur",
+        "sh", "--file", "kwinrc", "--group", "Effect-blur", "--key", "BlurStrength", str(n)])
+    return status(204)

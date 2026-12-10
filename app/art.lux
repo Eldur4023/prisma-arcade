@@ -1,0 +1,315 @@
+# art.lux — carátulas (2:3), cabeceras y logos de Internet.
+#
+# Fuentes, en este orden, para lo que aún falte:
+#   1. SteamGridDB (si hay clave en Ajustes): cubre PC y consolas, Switch incluida.
+#   2. Steam (sin clave): busca el nombre en la tienda y baja library_600x900, library_hero y logo.
+#   3. eShop europea de Nintendo (sin clave; Switch, 3DS y Wii U): carátula cuadrada y cabecera, sin logo.
+#   4. Wikimedia Commons (sin clave): solo el logo, un fichero llamado "<juego> logo" (los SVG se piden ya en PNG).
+#   5. libretro-thumbnails (sin clave, solo ROMs): la portada por el nombre exacto del fichero (No-Intro/Redump).
+# Lo bajado va a data/art/<id>-<tipo>.<ext> y se apunta en games.cover/hero/logo. Una imagen elegida a mano
+# nunca se sustituye. art_checked = 1 cuando ya se buscó (para no repetir en cada vuelta).
+
+fn string setting(string k):
+    List<Json> rows = await sqlite.query("select v from settings where k = ?", k)
+    return len(rows) > 0 ? str(rows[0]["v"]) : ""
+
+# Solo letras y números en minúsculas: "The Elder Scrolls V: Skyrim" → "theelderscrollsvskyrim".
+fn string norm(string s):
+    string out = ""
+    for string c in s.lower():
+        if "abcdefghijklmnopqrstuvwxyz0123456789".contains(c):
+            out = out + c
+    return out
+
+# Sin "The" delante ni la coletilla de edición: "The Witcher 3: Wild Hunt - Game of the Year Edition" → "witcher3wildhunt".
+fn string core_name(string s):
+    string n = norm(s)
+    if n.starts_with("the"):
+        n = n.slice(3)
+    for string suf in ["gameoftheyearedition", "specialedition", "anniversaryedition", "definitiveedition", "completeedition", "enhancededition",
+                       "deluxeedition", "remastered", "goty", "edition"]:
+        if n.ends_with(suf) and len(n) > len(suf):
+            n = n.slice(0, len(n) - len(suf))
+    return n
+
+# Distancia de edición (Levenshtein) entre dos nombres ya normalizados.
+fn int distance(string a, string b):
+    List<string> x = a.split("")
+    List<string> y = b.split("")
+    List<int> prev = range(len(y) + 1)
+    for int i in range(1, len(x) + 1):
+        List<int> cur = [i]
+        for int j in range(1, len(y) + 1):
+            int cost = x[i - 1] == y[j - 1] ? 0 : 1
+            cur.add([prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost].min())
+        prev = cur
+    return prev[len(y)]
+
+# Mismo juego si coinciden los nombres o el subtítulo: "Skyrim" vale por "The Elder Scrolls V: Skyrim Special Edition",
+# pero "Vortex" no vale por "Star Vortex" ni "Battle.Net" por "Mega Man Battle Network".
+fn bool same_game(string want, string got):
+    string a = core_name(want)
+    if a == "":
+        return false
+    string b = core_name(got)
+    if b == a:
+        return true
+    # Erratas: una letra de diferencia por cada 10 ("Europa Universallis IV" ≈ "Europa Universalis IV").
+    if len(a) >= 8 and distance(a, b) <= len(a) / 10:
+        return true
+    List<string> parts = got.split(":")
+    return len(parts) > 1 and core_name(parts[len(parts) - 1]) == a
+
+
+# Rellena lo que falte de `need` (cover, hero, logo); devuelve {tipo: ruta} con lo conseguido.
+fn Json from_steamgriddb(Json g, List<string> need):
+    Json got = {}
+    string key = await setting("sgdb_key")
+    if key == "":
+        return got
+    List<string> auth = ["Authorization: Bearer " + key]
+    Json s = await fetch_json("https://www.steamgriddb.com/api/v2/search/autocomplete/" + encoding.url_encode(str(g["name"])), auth)
+    if s == null or s["data"] == null or len(s["data"]) == 0:
+        return got
+    string gid = str(s["data"][0]["id"])
+    Json paths = { "cover": "grids/game/" + gid + "?dimensions=600x900,342x482,660x930", "hero": "heroes/game/" + gid, "logo": "logos/game/" + gid }
+    for string kind in need:
+        Json r = await fetch_json("https://www.steamgriddb.com/api/v2/" + str(paths[kind]), auth)
+        if r != null and r["data"] != null and len(r["data"]) > 0:
+            string url = str(r["data"][0]["url"])
+            string dest = "data/art/" + str(g["id"]) + "-" + kind + os.path_ext(url).lower()
+            if await fetch_to(url, dest, []):
+                got[kind] = dest
+    return got
+
+fn Json from_steam(Json g, List<string> need):
+    Json got = {}
+    string appid = ""
+    # Un juego de Lutris trae su slug, y lutris.net sabe a qué juego de Steam corresponde: sin adivinar por el nombre.
+    if str(g["lutris_slug"]) != "":
+        try:
+            Json l = await fetch_json("https://lutris.net/api/games/" + encoding.url_encode(str(g["lutris_slug"])), [])
+            if l != null and l["steamid"] != null:
+                appid = str(l["steamid"])
+        catch e:
+            log.warn("art lutris.net: " + e.message)
+    if appid == "":
+        appid = await steam_search(str(g["name"]))
+    if appid == "":
+        return got
+    string base = "https://shared.steamstatic.com/store_item_assets/steam/apps/" + appid + "/"
+    Json files = { "cover": "library_600x900_2x.jpg", "hero": "library_hero.jpg", "logo": "logo.png" }
+    for string kind in need:
+        string f = str(files[kind])
+        if await fetch_to(base + f, "data/art/" + str(g["id"]) + "-" + kind + os.path_ext(f), []):
+            got[kind] = "data/art/" + str(g["id"]) + "-" + kind + os.path_ext(f)
+    return got
+
+# Con una errata la tienda no devuelve nada: se reintenta con las dos primeras palabras y con la primera,
+# y same_game decide con el nombre completo.
+fn string steam_search(string name):
+    List<string> words = name.trim().split(" ")
+    List<string> terms = [name]
+    if len(words) > 2:
+        terms.add(words.slice(0, 2).join(" "))
+    if len(words) > 1 and len(words[0]) >= 4:
+        terms.add(words[0])
+    for string term in terms:
+        Json s = await fetch_json("https://store.steampowered.com/api/storesearch/?l=spanish&cc=ES&term=" + encoding.url_encode(term), [])
+        if s != null and s["items"] != null:
+            for Json it in s["items"]:
+                if same_game(name, str(it["name"])):
+                    return str(it["id"])
+    return ""
+
+fn string libretro_repo(string platform):
+    switch platform:
+        case "Nintendo 64":
+            return "Nintendo_-_Nintendo_64"
+        case "Game Boy Advance":
+            return "Nintendo_-_Game_Boy_Advance"
+        case "Game Boy":
+            return "Nintendo_-_Game_Boy"
+        case "Super Nintendo":
+            return "Nintendo_-_Super_Nintendo_Entertainment_System"
+        case "NES":
+            return "Nintendo_-_Nintendo_Entertainment_System"
+        case "GameCube":
+            return "Nintendo_-_GameCube"
+        case "Wii":
+            return "Nintendo_-_Wii"
+        case "Nintendo DS":
+            return "Nintendo_-_Nintendo_DS"
+        case "Nintendo 3DS":
+            return "Nintendo_-_Nintendo_3DS"
+        case "PlayStation":
+            return "Sony_-_PlayStation"
+        case "PlayStation 2":
+            return "Sony_-_PlayStation_2"
+        case "PSP":
+            return "Sony_-_PlayStation_Portable"
+        case "PlayStation 3":
+            return "Sony_-_PlayStation_3"
+        case "Mega Drive":
+            return "Sega_-_Mega_Drive_-_Genesis"
+        case "Dreamcast":
+            return "Sega_-_Dreamcast"
+        case "Xbox":
+            return "Microsoft_-_Xbox"
+    return ""
+
+# Prefijo de system_type en el buscador de la eShop europea; "" si la plataforma no está en la eShop.
+fn string eshop_system(string platform):
+    switch platform:
+        case "Nintendo Switch":
+            return "nintendoswitch*"
+        case "Nintendo 3DS":
+            return "nintendo3ds*"
+        case "Wii U":
+            return "wiiu*"
+    return ""
+
+fn Json from_nintendo(Json g, List<string> need):
+    Json got = {}
+    string sys = eshop_system(str(g["platform"]))
+    if sys == "":
+        return got
+    string url = "https://searching.nintendo-europe.com/en/select?wt=json&rows=10&q=" + encoding.url_encode(str(g["name"])) + "&fq=" + encoding.url_encode("type:GAME AND system_type:" + sys)
+    Json s = await fetch_json(url, [])
+    if s == null or s["response"] == null:
+        return got
+    for Json d in s["response"]["docs"]:
+        if same_game(str(g["name"]), str(d["title"])):
+            # Las cabeceras existen a 1600 px aunque la búsqueda dé la de 500; si no, la de 500.
+            Json files = { "cover": d["image_url_sq_s"] != null ? d["image_url_sq_s"] : d["image_url"], "hero": d["image_url_h16x9_s"] != null ? d["image_url_h16x9_s"] : d["image_url_h2x1_s"] }
+            for string kind in need:
+                if kind != "logo" and files[kind] != null:
+                    string src = str(files[kind])
+                    string dest = "data/art/" + str(g["id"]) + "-" + kind + ".jpg"
+                    if kind == "hero" and await fetch_to(src.replace("image500w", "image1600w"), dest, []):
+                        got[kind] = dest
+                    else if await fetch_to(src, dest, []):
+                        got[kind] = dest
+            return got
+    return got
+
+fn Json from_commons(Json g, List<string> need):
+    Json got = {}
+    if not need.contains("logo"):
+        return got
+    string url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6&gsrlimit=10&prop=imageinfo&iiprop=url&iiurlwidth=960&gsrsearch=" + encoding.url_encode(str(g["name"]) + " logo")
+    # Wikimedia pide un User-Agent que diga quién llama.
+    Json s = await fetch_json(url, ["User-Agent: PrismaArcade/1.0"])
+    if s == null or s["query"] == null:
+        return got
+    string best = ""
+    int best_i = 1000
+    for string k in s["query"]["pages"]:
+        Json p = s["query"]["pages"][k]
+        # "File:Tomodachi Life - Living the Dream logo.svg" → "Tomodachi Life - Living the Dream"; "… logo DE.png" no vale.
+        string t = str(p["title"]).replace("File:", "")
+        List<string> parts = t.split(".")
+        t = parts.slice(0, len(parts) - 1).join(".").trim()
+        if t.lower().ends_with(" logo") and int(p["index"]) < best_i and p["imageinfo"] != null:
+            if same_game(str(g["name"]), drop_end(t, 5)):
+                best = str(p["imageinfo"][0]["thumburl"])
+                best_i = int(p["index"])
+    string dest = "data/art/" + str(g["id"]) + "-logo.png"
+    if best != "" and await fetch_to(best, dest, ["User-Agent: PrismaArcade/1.0"]):
+        got["logo"] = dest
+    return got
+
+fn Json from_libretro(Json g):
+    Json got = {}
+    string repo = libretro_repo(str(g["platform"]))
+    if repo == "" or str(g["kind"]) != "rom":
+        return got
+    string file = os.path_basename(str(g["exe"]))
+    List<string> parts = file.split(".")
+    string name = len(parts) > 1 ? parts.slice(0, len(parts) - 1).join(".") : file
+    # libretro cambia estos caracteres por _ en los nombres de fichero.
+    for string c in ["&", "*", "/", ":", "`", "<", ">", "?", "\\", "|", "\""]:
+        name = name.replace(c, "_")
+    string url = "https://raw.githubusercontent.com/libretro-thumbnails/" + repo + "/master/Named_Boxarts/" + encoding.url_encode(name) + ".png"
+    if await fetch_to(url, "data/art/" + str(g["id"]) + "-cover.png", []):
+        got["cover"] = "data/art/" + str(g["id"]) + "-cover.png"
+    return got
+
+fn void find_art(Json g):
+    List<string> need = []
+    if art_path(g, "cover") == "":
+        need.add("cover")
+    # La cabecera de Lutris (banners/) es una miniatura de 184x69: se busca una de verdad aunque exista.
+    if str(g["hero"]) == "" or not os.path_exists(str(g["hero"])):
+        need.add("hero")
+    if str(g["logo"]) == "" or not os.path_exists(str(g["logo"])):
+        need.add("logo")
+    for string source in ["sgdb", "steam", "nintendo", "commons", "libretro"]:
+        if len(need) == 0:
+            break
+        Json got = {}
+        try:
+            if source == "sgdb":
+                got = await from_steamgriddb(g, need)
+            else if source == "steam":
+                got = await from_steam(g, need)
+            else if source == "nintendo":
+                got = await from_nintendo(g, need)
+            else if source == "commons":
+                got = await from_commons(g, need)
+            else:
+                got = await from_libretro(g)
+        catch e:
+            log.warn("art " + source + " (" + str(g["name"]) + "): " + e.message)
+        for string kind in got:
+            string p = npath(os.path_abs(str(got[kind])))
+            if kind == "cover":
+                await sqlite.exec("update games set cover = ? where id = ?", p, int(g["id"]))
+            else if kind == "hero":
+                await sqlite.exec("update games set hero = ? where id = ?", p, int(g["id"]))
+            else:
+                await sqlite.exec("update games set logo = ? where id = ?", p, int(g["id"]))
+            g[kind] = p
+            List<string> rest = []
+            for string k in need:
+                if k != kind:
+                    rest.add(k)
+            need = rest
+    await sqlite.exec("update games set art_checked = 1 where id = ?", int(g["id"]))
+
+# Unos pocos por vuelta, sin prisa: las tiendas no deben ver ráfagas.
+every "20s":
+    List<Json> rows = await sqlite.query("select * from games where art_checked = 0 and hidden = 0 order by id limit 3")
+    for Json g in rows:
+        await find_art(g)
+
+# Volver a buscar (borra lo bajado antes; lo elegido a mano fuera de data/art se queda).
+post endpoint("/api/games/:id/find-art", int id):
+    require api_ok() else status(401)
+    List<Json> rows = await sqlite.query("select * from games where id = ?", id)
+    require len(rows) > 0 else status(404)
+    Json g = rows[0]
+    for string kind in ["cover", "hero", "logo"]:
+        string p = str(g[kind])
+        if p.contains("/data/art/"):
+            if os.path_exists(p):
+                os.remove_file(p)
+            g[kind] = ""
+    await sqlite.exec("update games set cover = ?, hero = ?, logo = ? where id = ?", str(g["cover"]), str(g["hero"]), str(g["logo"]), id)
+    await find_art(g)
+    return status(204)
+
+post endpoint("/api/art/retry-missing"):
+    require api_ok() else status(401)
+    await sqlite.exec("update games set art_checked = 0 where cover = '' or hero = '' or logo = ''")
+    return status(204)
+
+get endpoint("/api/settings"):
+    require api_ok() else status(401)
+    return { "sgdb_key": await setting("sgdb_key") }
+
+post endpoint("/api/settings"):
+    require api_ok() else status(401)
+    await sqlite.exec("insert into settings(k, v) values('sgdb_key', ?) on conflict(k) do update set v = excluded.v", form("sgdb_key", "").trim())
+    await sqlite.exec("update games set art_checked = 0 where cover = '' or hero = '' or logo = ''")
+    return status(204)

@@ -1,0 +1,814 @@
+"use strict";
+// Prisma Arcade: interfaz de la biblioteca. Un solo listado de juegos (Lutris, Linux, Windows o ROM): kind solo
+// decide cómo se lanza, nunca dónde aparece.
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const token = new URLSearchParams(location.hash.slice(1)).get("t") || "";
+
+async function api(path, data) {
+  const opts = { headers: { "X-Prisma-Token": token } };
+  if (data !== undefined) {
+    opts.method = "POST";
+    opts.body = new URLSearchParams(data);
+  }
+  const r = await fetch(path, opts);
+  const type = r.headers.get("content-type") || "";
+  const body = type.includes("json") ? await r.json() : await r.text();
+  if (!r.ok) {
+    const err = new Error((body && body.error) || (typeof body === "string" && body) || `Error ${r.status}`);
+    err.log = body && body.log;
+    throw err;
+  }
+  return body;
+}
+
+let games = [];
+let copies = [];
+let cats = [];
+const starting = new Set();   // juegos pidiendo arrancar: su botón sale azul, "INICIANDO…", y no se puede pulsar   // categorías propias: [{ id, name }]
+const catIds = (g) => (g.cats ? String(g.cats).split(",").map(Number) : []);
+let meta = { platforms: [], emulators: [], known: [] };
+let view = { name: "home" };
+const back = [], fwd = [];
+let sortBy = localStorage.getItem("prismaSort") || "name";
+let collapsed = JSON.parse(localStorage.getItem("prismaCollapsed") || "{}");
+let lastError = {};
+let bust = 0;   // cambia al volver a bajar imágenes, para que WebKit no enseñe las de caché
+
+// ── Utilidades de presentación ──
+function hue(s) { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; }
+function phStyle(g) { const h = hue(g.name); return `background:linear-gradient(160deg,hsl(${h},55%,38%),hsl(${(h + 50) % 360},60%,16%))`; }
+function initials(n) { return String(n).split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase(); }
+function hours(h) {
+  if (!h) return "0 h";
+  if (h < 1) return `${Math.max(1, Math.round(h * 60))} min`;
+  return `${h.toLocaleString("es-ES", { maximumFractionDigits: 1 })} h`;
+}
+function when(ts) {
+  if (!ts) return "Nunca";
+  const d = new Date(ts * 1000), now = new Date();
+  const days = Math.floor((new Date(now.toDateString()) - new Date(d.toDateString())) / 86400000);
+  if (days <= 0) return "Hoy";
+  if (days === 1) return "Ayer";
+  if (days < 7) return "Esta semana";
+  if (days < 14) return "Hace 1 semana";
+  if (d.getFullYear() === now.getFullYear()) return d.toLocaleDateString("es-ES", { month: "long" }).replace(/^./, (c) => c.toUpperCase());
+  return String(d.getFullYear());
+}
+function launcher(g) {
+  if (g.kind === "lutris") return "Lutris";
+  if (g.kind === "windows") return "Wine / Proton";
+  if (g.kind === "native") return meta.os === "windows" ? "WSL" : "Nativo";
+  if (g.kind === "windows" && meta.os === "windows") return "Nativo";
+  return g.emulator_name || "Emulador automático";
+}
+const byId = (id) => games.find((g) => g.id === id);
+const running = () => games.filter((g) => g.running);
+
+function size(b) {
+  if (b == null || b < 0) return "?";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return `${b.toLocaleString("es-ES", { maximumFractionDigits: i > 2 ? 1 : 0 })} ${u[i]}`;
+}
+
+// Diálogo de confirmación propio (con casilla opcional): resuelve {ok, checked}.
+function ask({ title, text, ok = "Aceptar", danger = false, check = "" }) {
+  const d = $("#ask-dialog");
+  $("#ask-title").textContent = title;
+  $("#ask-text").textContent = text;
+  $("#ask-ok").textContent = ok;
+  $("#ask-ok").className = "btn " + (danger ? "danger primary" : "primary");
+  $("#ask-check-row").hidden = !check;
+  $("#ask-check").checked = false;
+  $("#ask-check-label").textContent = check;
+  d.showModal();
+  return new Promise((resolve) => {
+    $("#ask-cancel").onclick = () => { d.close(); resolve({ ok: false }); };
+    d.querySelector("form").onsubmit = (e) => { e.preventDefault(); d.close(); resolve({ ok: true, checked: $("#ask-check").checked }); };
+    d.oncancel = () => resolve({ ok: false });
+  });
+}
+
+// Las copias son de juegos (kind "game") o de emuladores ("emu"); en los botones van como "kind:id".
+const copyUrl = (c) => `/api/${c.kind === "emu" ? "emulators" : "games"}/${c.id}`;
+const copyOf = (key) => copies.find((x) => `${x.kind}:${x.id}` === key);
+
+// Aviso de una copia: en curso (con progreso), lista (el original se puede borrar) o fallida.
+function noticeHTML(c, cls = "") {
+  if (c.copy_state === "queued" || c.copy_state === "copying") {
+    const pct = c.copy_total ? Math.min(100, Math.round((c.copied / c.copy_total) * 100)) : 0;
+    return `<div class="notice ${cls}"><span class="ic">⧉</span><div class="txt">${c.copy_state === "queued" ? "En cola para copiar" : "Copiando"} <b>${esc(c.name)}</b> a la biblioteca… ${c.copy_state === "copying" ? pct + " %" : ""}
+      <small>${esc(c.copy_from)} → ${esc(c.copy_dest)} · ${size(c.copy_total)}</small><div class="progress"><i style="width:${pct}%"></i></div></div></div>`;
+  }
+  if (c.copy_state === "error") {
+    return `<div class="notice err ${cls}"><span class="ic">⚠</span><div class="txt">No se pudo copiar <b>${esc(c.name)}</b>. Se sigue usando el original.
+      <small>${esc(c.copy_from)}</small></div><button class="btn" data-retry="${c.kind}:${c.id}">Reintentar</button><button class="btn" data-keep="${c.kind}:${c.id}">Descartar</button></div>`;
+  }
+  if (!c.original_exists) return "";
+  return `<div class="notice warn ${cls}"><span class="ic">🗑</span><div class="txt"><b>${esc(c.name)}</b> ya está copiado en la biblioteca: el original sobra (${size(c.copy_total)}).
+    <small>${esc(c.copy_from)}</small></div><button class="btn primary" data-trash="${c.kind}:${c.id}">Mover original a la papelera</button>
+    <button class="btn" data-keep="${c.kind}:${c.id}">Conservarlo</button></div>`;
+}
+
+function toast(msg, err = false) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.className = err ? "err" : "";
+  t.hidden = false;
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => (t.hidden = true), err ? 6000 : 2600);
+}
+
+function capHTML(g, { title = true } = {}) {
+  const art = g.has_cover
+    ? `<img src="/art/${g.id}/cover?v=${bust}" alt="" loading="lazy">`
+    : `<div class="ph" style="${phStyle(g)}"><b>${esc(g.name)}</b></div>`;
+  return `<div class="col"><div class="cap" data-id="${g.id}">${art}
+    <span class="badge">${esc(g.platform)}</span>${g.running ? '<span class="playing">EN JUEGO</span>' : ""}${g.favorite ? '<span class="fav">★</span>' : ""}
+    ${starting.has(g.id) ? '<button class="quick starting" disabled aria-label="Iniciando">…</button>' : `<button class="quick" data-play="${g.id}" title="Jugar" aria-label="Jugar ${esc(g.name)}">▶</button>`}</div>
+    ${title ? `<div class="cap-title">${esc(g.name)}</div>` : ""}</div>`;
+}
+
+function wideHTML(g) {
+  const art = g.has_hero ? `<img src="/art/${g.id}/hero?v=${bust}" alt="">` : g.has_cover
+    ? `<img src="/art/${g.id}/cover?v=${bust}" alt="" style="object-position:center 25%">` : `<div class="ph" style="${phStyle(g)}"><b>${esc(g.name)}</b></div>`;
+  return `<div class="col"><div class="cap wide" data-id="${g.id}"><div class="art">${art}${g.has_hero && g.has_logo ? `<img class="wide-logo" src="/art/${g.id}/logo?v=${bust}" alt="">` : ""}<span class="badge">${esc(g.platform)}</span></div>
+    <div class="stat">${starting.has(g.id) ? '<button class="big-play starting" disabled aria-label="Iniciando">…</button>' : `<button class="big-play" data-play="${g.id}" aria-label="Jugar">${g.running ? "■" : "▶"}</button>`}
+    <div class="lines"><b>TIEMPO DE JUEGO</b>Última sesión: ${esc(when(g.lastplayed))}<br>Total: ${esc(hours(g.playtime))}</div></div></div></div>`;
+}
+
+// ── Lateral ──
+function filtered() {
+  const q = $("#search").value.trim().toLowerCase();
+  const f = $("#filter").value;
+  return games.filter((g) => (!q || g.name.toLowerCase().includes(q))
+    && (f === "all" || (f === "fav" && g.favorite) || (f === "run" && g.running) || f === "p:" + g.platform || (f.startsWith("c:") && catIds(g).includes(+f.slice(2)))));
+}
+
+function renderFilter() {
+  const sel = $("#filter"), cur = sel.value || "all";
+  const plats = [...new Set(games.map((g) => g.platform))].sort();
+  sel.innerHTML = `<option value="all">Todos los juegos</option><option value="fav">Favoritos</option><option value="run">En ejecución</option>`
+    + (cats.length ? `<optgroup label="Categorías">${cats.map((c) => `<option value="c:${c.id}">${esc(c.name)}</option>`).join("")}</optgroup>` : "")
+    + `<optgroup label="Plataformas">${plats.map((p) => `<option value="p:${esc(p)}">${esc(p)}</option>`).join("")}</optgroup>`;
+  sel.value = [...sel.options].some((o) => o.value === cur) ? cur : "all";
+}
+
+function renderSide() {
+  const list = filtered();
+  const groups = [];
+  const fav = list.filter((g) => g.favorite);
+  if (fav.length) groups.push(["fav", "FAVORITOS", fav]);
+  for (const c of cats) {
+    const gs = list.filter((g) => catIds(g).includes(c.id));
+    if (gs.length) groups.push(["c:" + c.id, c.name.toUpperCase(), gs]);
+  }
+  groups.push(["all", "TODOS LOS JUEGOS", list]);
+  const cur = view.name === "game" ? view.id : null;
+  $("#side-list").innerHTML = groups.map(([key, name, gs]) => `
+    <div class="group" data-group="${esc(key)}"><span class="tw">${collapsed[key] ? "+" : "–"}</span>${esc(name)} <span class="n">(${gs.length})</span></div>
+    ${collapsed[key] ? "" : gs.map((g) => `<button class="item${g.id === cur ? " sel" : ""}${g.running ? " running" : ""}" data-id="${g.id}">
+      ${g.has_icon ? `<img class="ic" src="/art/${g.id}/icon" alt="">` : g.has_cover ? `<img class="ic" src="/art/${g.id}/cover?v=${bust}" alt="">`
+        : `<span class="ic" style="${phStyle(g)}">${esc(initials(g.name))}</span>`}
+      <span class="nm">${esc(g.name)}</span>${g.running ? '<span class="run-dot"></span>' : ""}</button>`).join("")}`).join("");
+}
+
+// ── Inicio ──
+const SORTS = { name: "Alfabético", category: "Categoría", last: "Última sesión", time: "Tiempo de juego", added: "Añadido recientemente", platform: "Plataforma" };
+function sorted(list) {
+  const a = [...list];
+  const cmp = { name: (x, y) => x.name.localeCompare(y.name, "es"), last: (x, y) => y.lastplayed - x.lastplayed, time: (x, y) => y.playtime - x.playtime,
+    added: (x, y) => y.added - x.added, category: (x, y) => x.name.localeCompare(y.name, "es"), platform: (x, y) => x.platform.localeCompare(y.platform) || x.name.localeCompare(y.name, "es") }[sortBy];
+  return a.sort(cmp);
+}
+
+// "Ordenar por: Categoría": una sección por categoría (un juego en varias sale en cada una) y al final los que no tienen.
+function byCategoryHTML(list) {
+  const secs = cats.map((c) => [c.name, list.filter((g) => catIds(g).includes(c.id))]);
+  secs.push(["Sin categoría", list.filter((g) => !catIds(g).length)]);
+  return secs.filter(([, gs]) => gs.length).map(([name, gs]) => `<h3 class="cat-head">${esc(name)} <span class="n">(${gs.length})</span></h3>
+    <div class="grid">${sorted(gs).map((g) => capHTML(g)).join("")}</div>`).join("");
+}
+
+function renderHome() {
+  const el = $("#view-home");
+  if (!games.length) {
+    el.innerHTML = `<div class="empty"><h2>Tu biblioteca está vacía</h2>
+      <p>Los juegos instalados en Lutris aparecen aquí solos. También puedes añadir programas de Linux, .exe de Windows o ROMs de consola
+      (con su emulador, sea un binario, un AppImage o un Flatpak).</p><p><button class="btn primary" data-act="add">＋ Añadir un juego</button></p></div>`;
+    return;
+  }
+  const list = filtered();
+  const notes = copies.map((c) => noticeHTML(c)).filter(Boolean);
+  const done = copies.filter((c) => c.copy_state === "done" && c.original_exists);
+  const recent = [...games].filter((g) => g.lastplayed).sort((a, b) => b.lastplayed - a.lastplayed).slice(0, 10);
+  let html = "";
+  if (notes.length) {
+    html += `<div class="notices-head">BIBLIOTECA ${done.length > 1 ? `<button class="btn" data-trash-all="1">Mover los ${done.length} originales a la papelera (${size(done.reduce((s, c) => s + c.copy_total, 0))})</button>` : ""}</div>${notes.join("")}`;
+  }
+  if (recent.length) {
+    let prev = null;
+    const cols = recent.map((g, i) => {
+      const w = when(g.lastplayed);
+      const label = w !== prev ? w : "";
+      prev = w;
+      return `<div class="col"><div class="when">${esc(label)}</div>${i === 0 ? wideHTML(g) : capHTML(g, { title: false })}</div>`;
+    }).join("");
+    html += `<div class="shelf-wrap"><div class="shelf-head"><h2>Juegos recientes</h2><div class="rule"></div>
+      <div class="arrows"><button data-scroll="-1" aria-label="Anterior">‹</button><button data-scroll="1" aria-label="Siguiente">›</button></div></div>
+      <div class="shelf" id="recent-shelf">${cols}</div></div>`;
+  }
+  const favs = games.filter((g) => g.favorite);
+  if (favs.length) {
+    html += `<div class="shelf-wrap"><div class="shelf-head"><h2>Favoritos <span class="n">(${favs.length})</span></h2><div class="rule"></div></div>
+      <div class="shelf">${favs.map((g) => capHTML(g)).join("")}</div></div>`;
+  }
+  html += `<div class="shelf-wrap"><div class="shelf-head"><h2>${esc($("#filter").selectedOptions[0]?.text || "Todos los juegos")} <span class="n">(${list.length})</span></h2>
+    <span class="lbl">ORDENAR POR</span><select id="sort">${Object.entries(SORTS).map(([k, v]) => `<option value="${k}"${k === sortBy ? " selected" : ""}>${v}</option>`).join("")}</select>
+    <div class="rule"></div></div>${sortBy === "category" ? byCategoryHTML(list) : `<div class="grid">${sorted(list).map((g) => capHTML(g)).join("")}</div>`}</div><div style="height:30px"></div>`;
+  const top = el.scrollTop;
+  el.innerHTML = html;
+  el.scrollTop = top;
+}
+
+// ── Página de un juego ──
+function renderGame(id) {
+  const g = byId(id);
+  const el = $("#view-game");
+  if (!g) { go({ name: "home" }, false); return; }
+  const bg = g.has_hero ? `<div class="bg" style="background-image:url('/art/${g.id}/hero?v=${bust}')"></div>`
+    : g.has_cover ? `<div class="bg blur" style="background-image:url('/art/${g.id}/cover?v=${bust}')"></div>` : `<div class="bg" style="${phStyle(g)}"></div>`;
+  const facts = [["Plataforma", g.platform], ["Se lanza con", launcher(g)]];
+  if (g.kind !== "lutris") facts.push([g.kind === "rom" ? "ROM" : "Ejecutable", g.exe]);
+  if (g.args) facts.push(["Argumentos", g.args]);
+  if (g.prefix) facts.push(["Prefijo de Wine", g.prefix]);
+  if (g.kind === "lutris") facts.push(["Identificador en Lutris", g.lutris_slug]);
+  facts.push(["Añadido", new Date(g.added * 1000).toLocaleDateString("es-ES", { day: "numeric", month: "long", year: "numeric" })]);
+  const err = lastError[g.id];
+  const top = el.scrollTop;
+  el.innerHTML = `<div class="hero">${bg}<div class="shade"></div>
+      ${!g.has_hero && g.has_cover ? `<img class="mini-cap" src="/art/${g.id}/cover?v=${bust}" alt="">` : ""}
+      ${g.has_logo ? `<img class="logo${!g.has_hero && g.has_cover ? " beside" : ""}" src="/art/${g.id}/logo?v=${bust}" alt="${esc(g.name)}">` : `<h1>${esc(g.name)}</h1>`}</div>
+    <div class="bar">
+      ${starting.has(g.id) ? `<button class="play starting" disabled aria-busy="true">INICIANDO…</button>`
+        : g.running ? `<button class="play stop" data-stop="${g.id}">■ DETENER</button>` : `<button class="play" data-play="${g.id}">▶ JUGAR</button>`}
+      <div class="kv">ÚLTIMA SESIÓN<b>${esc(when(g.lastplayed))}</b></div>
+      <div class="kv">TIEMPO DE JUEGO<b>${esc(hours(g.playtime))}</b></div>
+      <div class="kv">PLATAFORMA<b>${esc(g.platform)}</b></div>
+      <div class="spacer"></div>
+      <button class="icon-btn${g.favorite ? " on" : ""}" data-fav="${g.id}" title="Favorito" aria-label="Favorito">★</button>
+      <button class="icon-btn" data-menu="${g.id}" title="Opciones" aria-label="Opciones">⚙</button>
+    </div>
+    ${(() => { const c = copies.find((x) => x.kind === "game" && x.id === g.id); return c ? noticeHTML(c, "game-notice") : ""; })()}
+    <div class="game-body">
+      <div class="panel"><h3>DETALLES</h3><dl class="facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></div>
+      <div class="panel"><h3>ACTIVIDAD</h3>
+        ${g.running ? `<p>En ejecución ahora mismo.</p>` : `<p class="muted">Última sesión: ${esc(when(g.lastplayed))}<br>Tiempo total: ${esc(hours(g.playtime))}</p>`}
+        ${err ? `<h3 style="margin-top:16px">ÚLTIMO ERROR</h3><p>${esc(err.message)}</p>${err.log ? `<pre class="log">${esc(err.log)}</pre>` : ""}` : ""}
+      </div>
+    </div>`;
+  el.scrollTop = top;
+}
+
+// ── Emuladores ──
+function renderEmus() {
+  const installed = new Set(meta.emulators.map((e) => e.flatpak).filter(Boolean));
+  const names = new Set(meta.emulators.map((e) => e.name.toLowerCase()));
+  const missing = meta.os === "windows" ? [] : meta.known.filter((k) => k.flatpak && !installed.has(k.flatpak) && !names.has(k.name.toLowerCase()));
+  const emuRow = (e) => {
+    const plats = e.platforms.split(",").filter(Boolean);
+    const kind = e.flatpak ? "Flatpak" : /\.appimage$/i.test(e.exec) ? "AppImage" : "Binario";
+    return `<div class="emu"><div class="logo" style="background:hsl(${hue(e.name)},50%,35%)">${esc(initials(e.name))}</div>
+      <div class="meta"><b>${esc(e.name)}</b> <span class="muted">· ${kind}${e.detected ? " · detectado" : ""}${e.copy_dest && e.copy_state !== "queued" && e.copy_state !== "copying" ? " · copia en la biblioteca" : ""}</span>
+      <div title="${esc(e.exec)}">${esc(e.exec)} ${esc(JSON.parse(e.args || "[]").join(" "))}</div>
+      <div>${plats.map((p) => `<span class="tag">${esc(p)}</span>`).join("") || '<span class="muted">Sin plataformas</span>'}</div></div>
+      <button class="btn" data-emu-open="${e.id}">Abrir</button><button class="btn" data-emu-edit="${e.id}">Editar</button><button class="btn danger" data-emu-del="${e.id}">Quitar</button></div>`;
+  };
+  $("#view-emus").innerHTML = `<div class="page"><h1>Emuladores</h1>
+    <p class="muted">Un juego de consola se abre con el emulador que le elijas o, si no, con el primero de su plataforma. Vale cualquier binario o AppImage
+    (se reconoce por el nombre: Eden, Ryujinx, Dolphin, PCSX2…) o un Flatpak.</p>
+    <div class="row" style="justify-content:flex-start"><button class="btn primary" data-act="emu-add">＋ Añadir emulador</button>
+    <button class="btn" data-act="emu-detect">Volver a detectar</button></div>
+    ${copies.filter((c) => c.kind === "emu").map((c) => noticeHTML(c)).join("")}
+    <h2>EN USO (${meta.emulators.length})</h2>${meta.emulators.map(emuRow).join("") || '<p class="muted">Ninguno todavía.</p>'}
+    ${missing.length ? `<h2>INSTALAR DESDE FLATHUB</h2>${missing.map((k) => `<div class="emu"><div class="logo" style="background:hsl(${hue(k.name)},30%,25%)">${esc(initials(k.name))}</div>
+      <div class="meta"><b>${esc(k.name)}</b><div>${k.platforms.split(",").map((p) => `<span class="tag">${esc(p)}</span>`).join("")}</div></div>
+      <button class="btn" data-flatpak="${esc(k.flatpak)}">Instalar</button></div>`).join("")}` : ""}</div>`;
+}
+
+// ── Navegación ──
+function go(v, push = true) {
+  if (push && JSON.stringify(v) !== JSON.stringify(view)) { back.push(view); fwd.length = 0; }
+  view = v;
+  render();
+  if (v.name === "game") $("#view-game").scrollTop = 0;
+}
+function render() {
+  const tab = view.name === "emus" ? "emus" : view.name === "settings" ? "settings" : "library";
+  $$("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+  $$(".view").forEach((v) => v.classList.remove("on"));
+  $("#view-" + view.name).classList.add("on");
+  $("#home-btn").classList.toggle("on", view.name === "home");
+  renderSide();
+  if (view.name === "home") renderHome();
+  if (view.name === "game") renderGame(view.id);
+  if (view.name === "emus") renderEmus();
+  const cur = copies.find((c) => c.copy_state === "copying");
+  if (cur) $("#status").textContent = `Copiando ${cur.name}… ${cur.copy_total ? Math.min(100, Math.round((cur.copied / cur.copy_total) * 100)) : 0} %`;
+  else if ($("#status").textContent.startsWith("Copiando")) $("#status").textContent = "";
+  const run = running();
+  $("#running-count").textContent = run.length ? `▶ ${run.map((g) => g.name).join(", ")}` : "";
+}
+
+async function load() {
+  [games, meta, copies, cats] = await Promise.all([api("/api/games"), api("/api/meta"), api("/api/copies"), api("/api/categories")]);
+  const win = meta.os === "windows";
+  document.documentElement.classList.toggle("win", win);
+  renderFilter();
+  render();
+}
+
+// ── Acciones ──
+async function play(id) {
+  const g = byId(id);
+  if (!g) return;
+  if (g.running) { if (view.name !== "game") go({ name: "game", id }); return; }
+  if (starting.has(id)) return;
+  starting.add(id);
+  render();
+  delete lastError[id];
+  $("#status").textContent = `Iniciando ${g.name}…`;
+  try {
+    await api(`/api/games/${id}/play`, {});
+    toast(`${g.name} se está iniciando`);
+  } catch (e) {
+    lastError[id] = { message: e.message, log: e.log };
+    toast(e.message, true);
+    if (view.name !== "game" || view.id !== id) go({ name: "game", id });
+  }
+  $("#status").textContent = "";
+  starting.delete(id);
+  await load();
+}
+async function stop(id) {
+  await api(`/api/games/${id}/stop`, {}).catch((e) => toast(e.message, true));
+  setTimeout(load, 1200);
+}
+
+function openMenu(id, x, y) {
+  const g = byId(id);
+  const m = $("#menu");
+  const items = [
+    [g.running ? "Detener" : "Jugar", () => (g.running ? stop(id) : play(id))],
+    ["-"],
+    [g.favorite ? "Quitar de favoritos" : "Añadir a favoritos", () => api(`/api/games/${id}/favorite`, { on: g.favorite ? "" : "1" }).then(load)],
+    ["Categorías", null, "cats"],
+    ["Propiedades…", () => openGameDialog(g)],
+    ["Buscar imágenes en Internet", async () => {
+      toast(`Buscando imágenes de ${g.name}…`);
+      await api(`/api/games/${id}/find-art`, {}).catch((e) => toast(e.message, true));
+      await load();
+      bust = Date.now();
+      render();
+    }],
+    ["Abrir carpeta", () => api(`/api/games/${id}/folder`, {}).catch(() => toast("No hay carpeta para este juego", true))],
+  ];
+  if (g.kind === "lutris") items.push(["Configurar en Lutris", () => api("/api/lutris/open", {})]);
+  items.push(["-"], [g.kind === "lutris" ? "Ocultar de la biblioteca" : "Quitar de la biblioteca", async () => {
+    const copied = g.kind !== "lutris" && g.copy_dest && g.copy_state !== "copying" && g.copy_state !== "queued";
+    const r = await ask({ title: `¿Quitar «${g.name}»?`, ok: "Quitar", danger: true,
+      text: g.kind === "lutris" ? "Se oculta de Prisma Arcade. Sigue instalado en Lutris." : copied ? "Se quita de la biblioteca." : "Se quita de la biblioteca. No se borra ningún fichero.",
+      check: copied ? `Mover también a la papelera su copia (${g.copy_dest})` : "" });
+    if (!r.ok) return;
+    await api(`/api/games/${id}/delete`, { files: r.checked ? "1" : "" }).catch((e) => toast(e.message, true));
+    if (view.name === "game") go({ name: "home" });
+    load();
+  }]);
+  m.innerHTML = items.map(([t, , sub], i) => (t === "-" ? "<hr>" : sub
+    ? `<div class="sub-host"><button type="button" class="has-sub">${esc(t)}<span class="arrow">›</span></button><div class="menu submenu" id="cat-sub"></div></div>`
+    : `<button data-i="${i}">${esc(t)}</button>`)).join("");
+  renderCatSub(g);
+  m.onclick = async (e) => {
+    const b = e.target.closest("button");
+    if (!b || b.classList.contains("has-sub")) return;
+    if (b.dataset.manage) { m.hidden = true; openCatDialog(g); return; }
+    if (b.dataset.cat) {
+      // Marcar o desmarcar al momento, sin cerrar el menú (como en Steam se pueden tocar varias seguidas).
+      const ids = new Set(catIds(g));
+      const c = +b.dataset.cat;
+      if (ids.has(c)) ids.delete(c); else ids.add(c);
+      await api(`/api/games/${id}/categories`, { ids: [...ids].join(",") }).catch((err) => toast(err.message, true));
+      g.cats = [...ids].join(",");
+      renderCatSub(g);
+      load();
+      return;
+    }
+    m.hidden = true;
+    items[b.dataset.i][1]();
+  };
+  m.hidden = false;
+  m.style.left = Math.min(x, innerWidth - m.offsetWidth - 8) + "px";
+  m.style.top = Math.min(y, innerHeight - m.offsetHeight - 8) + "px";
+  // El submenú sale a la derecha; si no cabe, a la izquierda.
+  m.classList.toggle("sub-left", m.getBoundingClientRect().right + 240 > innerWidth);
+}
+document.addEventListener("click", (e) => { if (!e.target.closest("#menu") && !e.target.closest("[data-menu]")) $("#menu").hidden = true; });
+
+document.addEventListener("click", async (e) => {
+  const t = e.target.closest("[data-trash],[data-trash-all],[data-keep],[data-retry],[data-play],[data-stop],[data-fav],[data-menu],[data-id],[data-act],[data-scroll],[data-group],[data-emu-open],[data-emu-edit],[data-emu-del],[data-flatpak]");
+  if (!t) return;
+  const d = t.dataset;
+  if (d.trash) {
+    const c = copyOf(d.trash);
+    const r = await ask({ title: "¿Mover el original a la papelera?", ok: "Mover a la papelera", danger: true,
+      text: `${c.copy_from} (${size(c.copy_total)}). La copia de la biblioteca está completa; podrás recuperarlo de la papelera.` });
+    if (!r.ok) return;
+    await api(`${copyUrl(c)}/trash-original`, {}).then(() => toast("Original en la papelera")).catch((err) => toast(err.message, true));
+    load();
+  }
+  else if (d.trashAll) {
+    const done = copies.filter((c) => c.copy_state === "done" && c.original_exists);
+    const r = await ask({ title: `¿Mover ${done.length} originales a la papelera?`, ok: "Mover a la papelera", danger: true,
+      text: done.map((c) => c.copy_from).join("\n") });
+    if (!r.ok) return;
+    for (const c of done) await api(`${copyUrl(c)}/trash-original`, {}).catch((err) => toast(err.message, true));
+    toast("Originales en la papelera");
+    load();
+  }
+  else if (d.keep) { await api(`${copyUrl(copyOf(d.keep))}/keep-original`, {}); load(); }
+  else if (d.retry) { await api(`${copyUrl(copyOf(d.retry))}/retry-copy`, {}); load(); }
+  else if (d.play) { e.stopPropagation(); play(+d.play); }
+  else if (d.stop) stop(+d.stop);
+  else if (d.fav) { await api(`/api/games/${d.fav}/favorite`, { on: byId(+d.fav).favorite ? "" : "1" }); load(); }
+  else if (d.menu) { const r = t.getBoundingClientRect(); openMenu(+d.menu, r.left - 180, r.bottom + 4); }
+  else if (d.group) { collapsed[d.group] = !collapsed[d.group]; localStorage.setItem("prismaCollapsed", JSON.stringify(collapsed)); renderSide(); }
+  else if (d.scroll) { const s = $("#recent-shelf"); s.scrollBy({ left: +d.scroll * s.clientWidth * .8 }); }
+  else if (d.emuOpen) api(`/api/emulators/${d.emuOpen}/open`, {}).catch((err) => toast(err.message, true));
+  else if (d.emuEdit) openEmuDialog(meta.emulators.find((x) => x.id === +d.emuEdit));
+  else if (d.emuDel) {
+    const em = meta.emulators.find((x) => x.id === +d.emuDel);
+    const copied = em.copy_dest && em.copy_state !== "copying" && em.copy_state !== "queued";
+    const r = await ask({ title: `¿Quitar «${em.name}»?`, ok: "Quitar", danger: true,
+      text: copied ? "Se quita de la lista de emuladores." : "Se quita de la lista de emuladores. No se borra el programa.",
+      check: copied ? `Mover también a la papelera su copia (${em.copy_dest})` : "" });
+    if (!r.ok) return;
+    await api(`/api/emulators/${d.emuDel}/delete`, { files: r.checked ? "1" : "" }).catch((err) => toast(err.message, true));
+    load();
+  }
+  else if (d.flatpak) installFlatpak(d.flatpak, t);
+  else if (d.act === "add") openGameDialog(null);
+  else if (d.act === "emu-add") openEmuDialog(null);
+  else if (d.act === "emu-detect") { await api("/api/emulators/detect", {}); await load(); toast("Emuladores detectados de nuevo"); }
+  else if (d.id) go({ name: "game", id: +d.id });
+});
+document.addEventListener("contextmenu", (e) => {
+  // Nunca el menú del navegador (Atrás, Recargar…): en un campo de texto sí, por copiar y pegar.
+  if (e.target.closest("input, textarea")) return;
+  e.preventDefault();
+  const t = e.target.closest("[data-id]");
+  if (!t) return;
+  openMenu(+t.dataset.id, e.clientX, e.clientY);
+});
+document.addEventListener("dblclick", (e) => { const t = e.target.closest(".item[data-id]"); if (t) play(+t.dataset.id); });
+document.addEventListener("change", (e) => {
+  if (e.target.id === "sort") { sortBy = e.target.value; localStorage.setItem("prismaSort", sortBy); renderHome(); }
+});
+
+$("#home-btn").onclick = () => go({ name: "home" });
+$("#grid-btn").onclick = () => { go({ name: "home" }); setTimeout(() => $(".grid")?.scrollIntoView({ behavior: "smooth" }), 30); };
+$("#filter").onchange = () => { renderSide(); if (view.name !== "home") go({ name: "home" }); else renderHome(); };
+$("#search").oninput = () => { renderSide(); if (view.name === "home") renderHome(); };
+$$("#tabs button").forEach((b) => (b.onclick = () => go({ name: b.dataset.tab === "library" ? "home" : b.dataset.tab })));
+$("#back").onclick = () => { if (back.length) { fwd.push(view); view = back.pop(); render(); } };
+$("#fwd").onclick = () => { if (fwd.length) { back.push(view); view = fwd.pop(); render(); } };
+$("#add-game").onclick = () => openGameDialog(null);
+$("#games-dir-pick").onclick = async () => { const r = await api("/api/pick-folder", {}); if (r.path) $("#games-dir").value = r.path; };
+$("#games-dir-save").onclick = async () => {
+  await api("/api/games-dir", { dir: $("#games-dir").value.trim() })
+    .then((r) => toast(r.restart ? "Guardado: cierra y vuelve a abrir Prisma Arcade para usar esa carpeta" : "Es la carpeta actual"))
+    .catch((e) => toast(e.message, true));
+};
+$("#sgdb-save").onclick = async () => {
+  await api("/api/settings", { sgdb_key: $("#sgdb-key").value });
+  toast("Clave guardada: se buscarán las imágenes que faltan");
+};
+api("/api/emu-fullscreen").then((r) => ($("#emu-fullscreen").checked = r.on)).catch(() => {});
+$("#emu-fullscreen").onchange = (e) => api("/api/emu-fullscreen", { on: e.target.checked ? "1" : "0" }).catch((err) => toast(err.message, true));
+$("#art-retry").onclick = async () => { await api("/api/art/retry-missing", {}); toast("Se buscarán de nuevo las imágenes que faltan"); };
+$("#open-lutris").onclick = () => api("/api/lutris/open", {});
+document.addEventListener("keydown", (e) => {
+  if (e.target.matches("input, select, textarea")) { if (e.key === "Escape") e.target.blur(); return; }
+  if (e.key === "/" || (e.ctrlKey && e.key === "f")) { e.preventDefault(); $("#search").focus(); }
+  if (e.key === "Backspace" || (e.altKey && e.key === "ArrowLeft")) $("#back").click();
+  if (e.key === "Enter" && view.name === "game") play(view.id);
+});
+
+// ── Diálogo de juego (añadir / propiedades) ──
+const gf = $("#game-form");
+let editing = null;
+
+function platformOptions(sel, value) {
+  sel.innerHTML = meta.platforms.map((p) => `<option value="${esc(p.name)}"${p.name === value ? " selected" : ""}>${esc(p.name === "Linux" && meta.os === "windows" ? "Linux (WSL)" : p.name)}</option>`).join("");
+}
+function emulatorOptions() {
+  const p = gf.platform.value;
+  const cur = gf.emulator_id.value;
+  const list = meta.emulators.filter((e) => e.platforms.split(",").includes(p));
+  gf.emulator_id.innerHTML = `<option value="0">Automático${list.length ? ` (${esc(list[0].name)})` : " — no hay ninguno"}</option>`
+    + meta.emulators.map((e) => `<option value="${e.id}">${esc(e.name)}${list.includes(e) ? "" : " (otra plataforma)"}</option>`).join("");
+  gf.emulator_id.value = [...gf.emulator_id.options].some((o) => o.value === cur) ? cur : "0";
+}
+function syncGameForm() {
+  const p = gf.platform.value;
+  gf.classList.toggle("rom", p !== "Windows" && p !== "Linux");
+  gf.classList.toggle("win", p === "Windows");
+  $("#exe-label").textContent = p === "Windows" ? "Ejecutable de Windows (.exe)" : p === "Linux" ? "Ejecutable, script o AppImage" : "ROM / imagen del juego";
+  emulatorOptions();
+}
+gf.platform.onchange = () => { syncGameForm(); copyPlan(); };
+gf.exe.onchange = () => copyPlan();
+
+// Qué se copiará: lo propone el servidor (solo el fichero o toda su carpeta) con los tamaños.
+async function copyPlan() {
+  const scan = gf.classList.contains("scan");
+  const box = $("#copy-box");
+  $("#copy-label").textContent = scan ? "Copiar las ROMs a la biblioteca de Prisma Arcade" : "Copiar a la biblioteca de Prisma Arcade";
+  if (scan) { $("#copy-note").textContent = "Cada ROM se copia a su carpeta; luego podrás mandar los originales a la papelera."; box.hidden = false; return; }
+  const exe = gf.exe.value.trim();
+  if (!exe) { gf.copy_mode.innerHTML = ""; $("#copy-note").textContent = "Elige el fichero para ver qué se copiará."; box.hidden = false; return; }
+  try {
+    const p = await api(`/api/copy-plan?exe_in=${encodeURIComponent(exe)}&platform=${encodeURIComponent(gf.platform.value)}`);
+    box.hidden = p.inside_library;
+    gf.copy_mode.innerHTML = `<option value="file">Solo el fichero (${size(p.file_size)})</option>`
+      + `<option value="folder"${p.folder_ok ? "" : " disabled"}>Toda su carpeta: ${esc(p.folder)} (${p.folder_ok ? size(p.folder_size) : "no se puede copiar entera"})</option>`;
+    gf.copy_mode.value = p.mode;
+    const need = p.mode === "folder" ? p.folder_size : p.file_size;
+    $("#copy-note").textContent = `Se copia a ${p.dest}/… y el juego se lanzará desde ahí. Cuando termine, Prisma Arcade te avisará para que puedas mandar el original a la papelera.`
+      + (need > p.free ? ` ⚠ No hay espacio: hacen falta ${size(need)} y quedan ${size(p.free)}.` : "");
+  } catch (e) { $("#copy-note").textContent = e.message; }
+}
+$$("#add-mode button").forEach((b) => (b.onclick = () => {
+  $$("#add-mode button").forEach((x) => x.classList.toggle("on", x === b));
+  gf.classList.toggle("scan", b.dataset.mode === "scan");
+  copyPlan();
+  if (b.dataset.mode === "scan" && (gf.platform.value === "Windows" || gf.platform.value === "Linux")) { gf.platform.value = "Nintendo Switch"; syncGameForm(); }
+  $("#game-save").textContent = b.dataset.mode === "scan" ? "Escanear" : "Añadir";
+}));
+
+function openGameDialog(g) {
+  editing = g;
+  gf.reset();
+  gf.classList.remove("scan");
+  gf.classList.toggle("edit", !!g);
+  $$("#add-mode button").forEach((x, i) => x.classList.toggle("on", i === 0));
+  $("#game-error").textContent = "";
+  $("#game-dialog-title").textContent = g ? `Propiedades de ${g.name}` : "Añadir un juego";
+  $("#game-save").textContent = g ? "Guardar" : "Añadir";
+  platformOptions(gf.platform, g ? g.platform : "Linux");
+  const lutris = g && g.kind === "lutris";
+  for (const k of ["name", "platform", "exe", "args", "prefix", "workdir", "emulator_id"]) gf[k].disabled = lutris;
+  if (g) {
+    for (const k of ["name", "exe", "args", "prefix", "workdir", "cover", "hero"]) gf[k].value = g[k] || "";
+  }
+  syncGameForm();
+  if (g) gf.emulator_id.value = g.emulator_id || "0";
+  if (!g) copyPlan();
+  $("#game-dialog").showModal();
+}
+$("#game-cancel").onclick = () => $("#game-dialog").close();
+
+$$("[data-pick]").forEach((b) => (b.onclick = async () => {
+  const folder = b.dataset.pick === "dir";
+  const r = await api(folder ? "/api/pick-folder" : "/api/pick-file", {}).catch((e) => (toast(e.message, true), { path: "" }));
+  if (!r.path) return;
+  const form = b.closest("form");
+  form[b.dataset.pick].value = r.path;
+  if (b.dataset.pick === "exe" && !form.name.value) {
+    form.name.value = r.path.split("/").pop().replace(/\.[^.]+$/, "").replace(/[([].*$/, "").replace(/[_.]+/g, " ").trim();
+    if (/\.exe$/i.test(r.path)) { form.platform.value = "Windows"; syncGameForm(); }
+    else if (/\.appimage$|\.sh$|\.x86_64$/i.test(r.path)) { form.platform.value = "Linux"; syncGameForm(); }
+    else {
+      const ext = r.path.split(".").pop().toLowerCase();
+      const p = meta.platforms.find((p) => p.name !== "Linux" && p.name !== "Windows" && p.exts.includes(ext));
+      if (p && (form.platform.value === "Linux" || form.platform.value === "Windows")) { form.platform.value = p.name; syncGameForm(); }
+    }
+  }
+  if (b.dataset.pick === "exec") { guessEmu(r.path); emuCopyPlan(); }
+  if (b.dataset.pick === "exe" || b.dataset.pick === "dir") copyPlan();
+}));
+
+gf.onsubmit = async (e) => {
+  e.preventDefault();
+  $("#game-error").textContent = "";
+  const data = Object.fromEntries(new FormData(gf));
+  try {
+    if (gf.classList.contains("scan")) {
+      const r = await api("/api/scan", { dir: data.dir, platform: gf.platform.value, emulator_id: gf.emulator_id.value, copy: gf.copy_on.checked ? "1" : "" });
+      toast(r.added ? `${r.added} juegos añadidos${gf.copy_on.checked ? ": se están copiando a la biblioteca" : ""}` : "No se encontró ningún juego nuevo con esas extensiones");
+    } else if (editing) {
+      await api(`/api/games/${editing.id}/update`, { ...data, name: gf.name.value, platform: gf.platform.value, exe: gf.exe.value,
+        args: gf.args.value, prefix: gf.prefix.value, workdir: gf.workdir.value, emulator_id: gf.emulator_id.value });
+    } else {
+      data.copy = gf.copy_on.checked && !$("#copy-box").hidden && gf.copy_mode.value ? gf.copy_mode.value : "none";
+      delete data.copy_on; delete data.copy_mode;
+      const r = await api("/api/games", data);
+      if (r.warning) toast(r.warning, true);
+      else if (data.copy !== "none") toast("Copiando a la biblioteca. Te avisaré cuando puedas borrar el original.");
+      await load();
+      go({ name: "game", id: r.id });
+    }
+    $("#game-dialog").close();
+    load();
+  } catch (err) { $("#game-error").textContent = err.message; }
+};
+
+// ── Diálogo de emulador ──
+const ef = $("#emu-form");
+let editingEmu = null;
+function guessEmu(path) {
+  const base = path.split("/").pop().toLowerCase();
+  const k = meta.known.find((k) => base.includes(k.key));
+  if (!k) return;
+  if (!ef.name.value) ef.name.value = k.name;
+  if (!ef.args.value) ef.args.value = JSON.stringify(k.args);
+  const ps = k.platforms.split(",");
+  $$("#emu-platforms input").forEach((c) => (c.checked = c.checked || ps.includes(c.value)));
+}
+function openEmuDialog(e) {
+  editingEmu = e;
+  ef.reset();
+  $("#emu-error").textContent = "";
+  $("#emu-dialog-title").textContent = e ? `Editar ${e.name}` : "Añadir emulador";
+  ef.exec.disabled = !!e;
+  $("#emu-copy-box").hidden = !!e;
+  if (!e) emuCopyPlan();
+  const ps = e ? e.platforms.split(",") : [];
+  $("#emu-platforms").innerHTML = meta.platforms.filter((p) => p.name !== "Windows" && p.name !== "Linux")
+    .map((p) => `<label><input type="checkbox" value="${esc(p.name)}"${ps.includes(p.name) ? " checked" : ""}>${esc(p.name)}</label>`).join("");
+  if (e) { ef.exec.value = e.exec; ef.name.value = e.name; ef.args.value = e.args; }
+  $("#emu-dialog").showModal();
+}
+// Igual que con los juegos: el servidor propone copiar solo el fichero (un AppImage) o toda su carpeta.
+async function emuCopyPlan() {
+  const exec = ef.exec.value.trim();
+  ef.copy_mode.innerHTML = "";
+  if (!exec) { $("#emu-copy-note").textContent = "Elige el fichero para ver qué se copiará."; return; }
+  try {
+    const p = await api(`/api/copy-plan?exe_in=${encodeURIComponent(exec)}&platform=${meta.os === "windows" ? "Windows" : "Linux"}`);
+    ef.copy_mode.innerHTML = `<option value="file">Solo el fichero (${size(p.file_size)})</option>`
+      + `<option value="folder"${p.folder_ok ? "" : " disabled"}>Toda su carpeta: ${esc(p.folder)} (${p.folder_ok ? size(p.folder_size) : "no se puede copiar entera"})</option>`;
+    ef.copy_mode.value = p.mode;
+    $("#emu-copy-box").hidden = p.inside_library;
+    $("#emu-copy-note").textContent = `Se copia a ${p.dest}/Emuladores/… y se lanzará desde ahí. Cuando termine, Prisma Arcade te avisará para que puedas mandar el original a la papelera.`;
+  } catch (err) { $("#emu-copy-note").textContent = err.message; }
+}
+ef.exec.onchange = emuCopyPlan;
+$("#emu-cancel").onclick = () => $("#emu-dialog").close();
+ef.onsubmit = async (ev) => {
+  ev.preventDefault();
+  const platforms = $$("#emu-platforms input:checked").map((c) => c.value).join(",");
+  try {
+    if (editingEmu) await api(`/api/emulators/${editingEmu.id}/update`, { name: ef.name.value, args: ef.args.value, platforms });
+    else {
+      const copy = ef.copy_on.checked && ef.copy_mode.value ? ef.copy_mode.value : "none";
+      const r = await api("/api/emulators", { exec: ef.exec.value, name: ef.name.value, args: ef.args.value, platforms, copy });
+      if (r.warning) toast(r.warning, true);
+      else if (copy !== "none") toast("Copiando el emulador a la biblioteca. Te avisaré cuando puedas borrar el original.");
+    }
+    $("#emu-dialog").close();
+    load();
+  } catch (err) { $("#emu-error").textContent = err.message; }
+};
+
+async function installFlatpak(id, btn) {
+  try {
+    await api("/api/flatpak/install", { id });
+  } catch (e) { toast(e.message, true); return; }
+  btn.disabled = true;
+  btn.textContent = "Instalando…";
+  $("#status").textContent = `Instalando ${id} desde Flathub…`;
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 2000));
+    const s = await api("/api/flatpak/status");
+    if (s.running) continue;
+    $("#status").textContent = "";
+    toast(s.ok ? "Emulador instalado" : `No se pudo instalar ${id}`, !s.ok);
+    load();
+    return;
+  }
+}
+
+// ── Cristal ──
+const prefs = { glass: localStorage.getItem("prismaGlass") ?? "1", blur: localStorage.getItem("prismaBlur") ?? "1",
+  opacity: localStorage.getItem("prismaOpacity") ?? "62", strength: localStorage.getItem("prismaBlurStrength") ?? "10" };
+function applyDesign(sendBlur = true) {
+  const root = document.documentElement;
+  root.classList.toggle("glass", prefs.glass === "1");
+  root.classList.toggle("blur", prefs.blur === "1");
+  root.style.setProperty("--glass-a", String(prefs.opacity / 100));
+  $("#glass-toggle").checked = prefs.glass === "1";
+  $("#glass-blur").checked = prefs.blur === "1";
+  $("#glass-opacity").value = prefs.opacity;
+  $("#glass-blur-strength").value = prefs.strength;
+  for (const [k, v] of Object.entries({ prismaGlass: prefs.glass, prismaBlur: prefs.blur, prismaOpacity: prefs.opacity, prismaBlurStrength: prefs.strength })) localStorage.setItem(k, v);
+  if (sendBlur) api("/api/window/blur", { on: prefs.glass === "1" && prefs.blur === "1" ? "1" : "" }).catch(() => {});
+}
+$("#glass-toggle").onchange = (e) => { prefs.glass = e.target.checked ? "1" : "0"; applyDesign(); };
+$("#glass-blur").onchange = (e) => { prefs.blur = e.target.checked ? "1" : "0"; applyDesign(); };
+$("#glass-opacity").oninput = (e) => { prefs.opacity = e.target.value; applyDesign(false); };
+$("#glass-blur-strength").onchange = (e) => { prefs.strength = e.target.value; applyDesign(false); api("/api/window/blur-strength", { value: e.target.value }).catch(() => {}); };
+
+// ── Arranque y refresco ──
+applyDesign();
+api("/api/games-dir").then((r) => ($("#games-dir").value = r.dir)).catch(() => {});
+api("/api/settings").then((s) => ($("#sgdb-key").value = s.sgdb_key)).catch(() => {});
+load().catch((e) => toast(e.message, true));
+// Mientras algo se ejecuta, refresca para ver cuándo termina; al volver a la ventana, relee Lutris.
+// Tiempo real: /api/live manda un evento cada vez que un juego arranca o termina. Si se corta, se reconecta.
+async function live() {
+  try {
+    const r = await fetch("/api/live", { headers: { "X-Prisma-Token": token } });
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (dec.decode(value).includes("event: run")) load().catch(() => {});
+    }
+  } catch {}
+  setTimeout(live, 2000);
+}
+live();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load().catch(() => {}); });
+setInterval(() => { if (copies.some((c) => c.copy_state === "queued" || c.copy_state === "copying")) load().catch(() => {}); }, 2000);
+// Las imágenes se bajan en segundo plano (unas pocas cada 20 s): se refresca mientras quede alguna por buscar.
+setInterval(() => { if (games.some((g) => !g.art_checked)) load().catch(() => {}); }, 15000);
+window.addEventListener("focus", () => api("/api/lutris/sync", {}).then(load).catch(() => {}));
+
+// Submenú "Categorías": todas, con ✓ las del juego, y debajo "Gestionar categorías…".
+function renderCatSub(g) {
+  const sub = $("#cat-sub");
+  if (!sub) return;
+  const mine = new Set(catIds(g));
+  sub.innerHTML = cats.map((c) => `<button type="button" data-cat="${c.id}"><span class="check">${mine.has(c.id) ? "✓" : ""}</span>${esc(c.name)}</button>`).join("")
+    + (cats.length ? "<hr>" : "") + `<button type="button" data-manage="1"><span class="check">＋</span>Gestionar categorías…</button>`;
+}
+
+// ── Categorías de un juego: marcar, crear, renombrar y borrar ──
+let catGame = null;
+function renderCatList(checked) {
+  $("#cat-list").innerHTML = cats.map((c) => `<div class="cat-row"><label class="inline"><input type="checkbox" value="${c.id}"${checked.has(c.id) ? " checked" : ""}> ${esc(c.name)}</label>
+    <button type="button" class="btn" data-cat-rename="${c.id}">Renombrar</button><button type="button" class="btn danger" data-cat-del="${c.id}">Borrar</button></div>`).join("")
+    || '<p class="muted">Todavía no hay categorías: crea la primera abajo.</p>';
+}
+const catChecked = () => new Set($$("#cat-list input:checked").map((i) => +i.value));
+function openCatDialog(g) {
+  catGame = g;
+  $("#cat-title").textContent = `Categorías de ${g.name}`;
+  $("#cat-new").value = "";
+  renderCatList(new Set(catIds(g)));
+  $("#cat-dialog").showModal();
+}
+async function addCategory() {
+  const name = $("#cat-new").value.trim();
+  if (!name) return;
+  try {
+    const c = await api("/api/categories", { name });
+    const keep = catChecked();
+    keep.add(c.id);
+    cats = await api("/api/categories");
+    renderCatList(keep);
+    $("#cat-new").value = "";
+  } catch (e) { toast(e.message, true); }
+}
+$("#cat-add").onclick = addCategory;
+$("#cat-new").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); addCategory(); } };
+$("#cat-list").onclick = async (e) => {
+  const b = e.target.closest("[data-cat-rename],[data-cat-del]");
+  if (!b) return;
+  const keep = catChecked();
+  if (b.dataset.catRename) {
+    const c = cats.find((x) => x.id === +b.dataset.catRename);
+    const name = prompt("Nuevo nombre de la categoría", c.name);
+    if (!name || name.trim() === c.name) return;
+    await api(`/api/categories/${c.id}/rename`, { name: name.trim() }).catch((err) => toast(err.message, true));
+  } else {
+    const c = cats.find((x) => x.id === +b.dataset.catDel);
+    if (!confirm(`¿Borrar la categoría «${c.name}»? Los juegos no se tocan.`)) return;
+    await api(`/api/categories/${c.id}/delete`, {}).catch((err) => toast(err.message, true));
+    keep.delete(c.id);
+  }
+  cats = await api("/api/categories");
+  renderCatList(keep);
+};
+$("#cat-cancel").onclick = () => { $("#cat-dialog").close(); load(); };
+$("#cat-form").onsubmit = async (e) => {
+  e.preventDefault();
+  await api(`/api/games/${catGame.id}/categories`, { ids: [...catChecked()].join(",") }).catch((err) => toast(err.message, true));
+  $("#cat-dialog").close();
+  load();
+};

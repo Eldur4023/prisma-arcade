@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Prisma Arcade
+GenericName=Biblioteca de juegos
+Comment=Juegos de Lutris, Linux, Windows y consolas en una sola biblioteca
+Exec=prisma-arcade
+Icon=prisma-arcade
+Terminal=false
+Categories=Game;
+Keywords=juegos;games;lutris;emulador;emulator;steam;
+StartupWMClass=prisma-arcade

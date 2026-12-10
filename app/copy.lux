@@ -1,0 +1,274 @@
+# copy.lux — copiar los juegos a la carpeta de la biblioteca, para poder borrar el original.
+#
+# Al añadir un juego (no los de Lutris: esos los gestiona Lutris) o un emulador se copia a <carpeta de juegos>/<nombre>/:
+#   - "file": solo el fichero (una ROM, un AppImage);
+#   - "folder": toda la carpeta donde está (un .exe con sus datos, un .cue con sus .bin).
+# La copia va en segundo plano, de una en una (cp -a). Mientras tanto el juego se lanza desde el original;
+# al terminar, exe pasa a la copia y copy_from guarda el original hasta que se borra o se decide conservarlo.
+# copy_state: '' nada · 'queued' · 'copying' · 'done' (original pendiente de decidir) · 'error'.
+
+# La carpeta de Prisma Arcade (la biblioteca): la elige el arranque y aquí vive todo, datos de la app incluidos (.prisma/).
+fn string games_dir():
+    string d = npath(os.getenv("PRISMA_LIBRARY", ""))
+    return d != "" ? d : home() + "/Games/Prisma Arcade"
+
+fn string lower_s(string s):
+    return s.lower()
+
+fn string slugify(string name):
+    string out = ""
+    for string c in name.lower():
+        if "abcdefghijklmnopqrstuvwxyz0123456789".contains(c):
+            out = out + c
+        else if not out.ends_with("-") and out != "":
+            out = out + "-"
+    while out.ends_with("-"):
+        out = drop_end(out, 1)
+    return out == "" ? "juego" : out
+
+# Carpetas que nunca se copian enteras (un .exe suelto en Descargas copiaría todas tus descargas).
+fn bool folder_copy_allowed(string dir):
+    string h = home()
+    List<string> deny = ["/", "/home", "/tmp", "/usr", "/opt", "/mnt", "/media", h]
+    if is_win():
+        string d0 = npath(dir)
+        # La raíz de una unidad (C:/) y las carpetas del sistema tampoco.
+        if len(d0) <= 3 or d0.lower().starts_with("c:/windows") or d0.lower().starts_with("c:/program files") or d0.lower() == "c:/users":
+            return false
+    for string sub in ["Descargas", "Downloads", "Escritorio", "Desktop", "Documentos", "Documents", "Games", "Imágenes", "Pictures", "Vídeos", "Videos", "Música", "Music"]:
+        deny.add(h + "/" + sub)
+    string d = npath(dir)
+    while d.ends_with("/") and len(d) > 1:
+        d = drop_end(d, 1)
+    if deny.contains(d) or (is_win() and deny.map(lower_s).contains(d.lower())):
+        return false
+    string lib = await games_dir()
+    return not d.starts_with(lib) and not lib.starts_with(d + "/")
+
+# Qué se copiaría al añadir `exe` en `platform`: el modo propuesto, los tamaños y si la carpeta se puede copiar.
+get endpoint("/api/copy-plan", string exe_in, string platform):
+    require api_ok() else status(401)
+    string exe = npath(exe_in)
+    require os.is_file(exe) else status(400, "no existe el fichero")
+    string dir = os.path_dirname(exe)
+    string ext = os.path_ext(exe).lower()
+    bool multi = [".cue", ".gdi", ".m3u", ".ccd", ".mds"].contains(ext)
+    bool folder_ok = await folder_copy_allowed(dir)
+    string mode = "file"
+    if folder_ok and (multi or platform == "Windows" or (platform == "Linux" and ext != ".appimage")):
+        mode = "folder"
+    string lib = await games_dir()
+    return { "mode": mode, "folder": dir, "folder_ok": folder_ok, "folder_size": folder_ok ? await size_of(dir) : -1,
+             "file_size": os.file_size(exe), "inside_library": exe.starts_with(lib + "/"), "dest": lib,
+             "free": os.disk_usage(os.path_exists(lib) ? lib : home())["free"] }
+
+# Las tablas con copia: juegos y emuladores. El nombre de una tabla no puede ir como '?', así que las
+# consultas que lo llevan se montan aparte y solo con estos dos nombres, nunca con datos de la petición.
+fn List<string> copy_tables():
+    return ["games", "emulators"]
+
+fn string copy_table(string t):
+    require copy_tables().contains(t) else abort(500)
+    return t
+
+# Al terminar la copia el juego (exe) o el emulador (exec) pasa a lanzarse desde ella.
+fn string copy_done_sql(string t):
+    if t == "emulators":
+        return "update emulators set exec = copy_exe, copy_state = 'done' where id = ?"
+    return "update games set exe = copy_exe, workdir = case when workdir = copy_from then copy_dest else workdir end, copy_state = 'done' where id = ?"
+
+# Pone en cola la copia de un juego o emulador recién añadido. Devuelve "" o el motivo por el que no se puede.
+fn string queue_copy(string t, int id, string name, string exe, string mode):
+    string lib = await games_dir()
+    if exe.starts_with(lib + "/"):
+        return ""
+    string src = mode == "folder" ? os.path_dirname(exe) : exe
+    if mode == "folder" and not await folder_copy_allowed(src):
+        return "No se copia la carpeta " + src + " entera: elige «solo el fichero»."
+    int total = await size_of(src)
+    os.make_dir(lib)
+    if total < 0 or int(os.disk_usage(lib)["free"]) < total + 500000000:
+        return "No hay espacio libre suficiente en " + lib
+    # Los emuladores van aparte, en <biblioteca>/Emuladores/<nombre>.
+    string base = t == "emulators" ? lib + "/Emuladores" : lib
+    string dest = base + "/" + slugify(name)
+    int n = 2
+    while os.path_exists(dest):
+        dest = base + "/" + slugify(name) + "-" + str(n)
+        n = n + 1
+    # En los dos modos el ejecutable queda en la raíz de la copia (la carpeta se copia por su contenido).
+    string new_exe = dest + "/" + os.path_basename(exe)
+    string q = "update " + copy_table(t) + " set copy_from = ?, copy_dest = ?, copy_exe = ?, copy_state = 'queued', copy_total = ? where id = ?"
+    await sqlite.exec(q, src, dest, new_exe, total, id)
+    return ""
+
+# Una copia cada vez (juegos y emuladores comparten cola): la siguiente empieza cuando acaba la anterior.
+every "2s":
+    bool busy = false
+    for string t in copy_tables():
+        if await copy_check(t):
+            busy = true
+    if busy:
+        return
+    for string t in copy_tables():
+        if await copy_start(t):
+            return
+
+# Mira si la copia en curso de la tabla t ha terminado. Devuelve si había alguna en curso.
+fn bool copy_check(string t):
+    string sel = "select * from " + copy_table(t) + " where copy_state = 'copying' and copy_handle != 0"
+    List<Json> cur = await sqlite.query(sel)
+    for Json g in cur:
+        Json code = null
+        bool lost = false
+        try:
+            code = await proc.wait(int(g["copy_handle"]), 0)
+        catch e:
+            lost = true
+        if lost:
+            string q = "update " + copy_table(t) + " set copy_state = 'queued' where id = ?"
+            await sqlite.exec(q, int(g["id"]))
+        else if code != null:
+            proc.close(int(g["copy_handle"]))
+            await copy_finish(t, g, int(code) == 0 ? "" : "código " + str(code))
+    return len(cur) > 0
+
+fn void copy_finish(string t, Json g, string err):
+    int got = await size_of(str(g["copy_dest"]))
+    if err == "" and got >= int(g["copy_total"]) and os.path_exists(str(g["copy_exe"])):
+        await sqlite.exec(copy_done_sql(t), int(g["id"]))
+    else:
+        log.warn("copia de " + str(g["copy_from"]) + " fallida: " + err)
+        string q = "update " + copy_table(t) + " set copy_state = 'error' where id = ?"
+        await sqlite.exec(q, int(g["id"]))
+
+# Empieza la siguiente copia en cola de la tabla t. Devuelve si había alguna.
+fn bool copy_start(string t):
+    string sel = "select * from " + copy_table(t) + " where copy_state = 'queued' order by id limit 1"
+    List<Json> next = await sqlite.query(sel)
+    if len(next) == 0:
+        return false
+    Json g = next[0]
+    string src = str(g["copy_from"])
+    string dest = str(g["copy_dest"])
+    if not os.path_exists(src):
+        string q = "update " + copy_table(t) + " set copy_state = 'error' where id = ?"
+        await sqlite.exec(q, int(g["id"]))
+        return true
+    os.make_dir(dest)
+    if is_win():
+        # Windows: copia nativa (os.copy_file) aquí mismo; esta vuelta del temporizador dura lo que dure la copia.
+        string q = "update " + copy_table(t) + " set copy_state = 'copying', copy_handle = 0 where id = ?"
+        await sqlite.exec(q, int(g["id"]))
+        await copy_finish(t, g, await copy_native(src, dest))
+        return true
+    # --reflink=auto: en btrfs/xfs la copia es instantánea y no ocupa el doble hasta que algo cambie.
+    List<string> args = os.is_dir(src) ? ["-a", "--reflink=auto", src + "/.", dest] : ["-a", "--reflink=auto", src, dest + "/"]
+    int h = proc.start("cp", args, { "stdout": "null", "stderr": "null" })
+    string q = "update " + copy_table(t) + " set copy_state = 'copying', copy_handle = ? where id = ?"
+    await sqlite.exec(q, h, int(g["id"]))
+    return true
+
+# Copia un fichero (a dest/<nombre>) o el contenido de una carpeta (a dest/). Devuelve "" o el error.
+fn string copy_native(string src, string dest):
+    try:
+        if os.is_file(src):
+            await os.copy_file(src, dest + "/" + os.path_basename(src), true)
+            return ""
+        for string rel in os.list_dir(src, true):
+            string from = src + "/" + npath(rel)
+            string to = dest + "/" + npath(rel)
+            if os.is_dir(from):
+                os.make_dir(to)
+            else:
+                os.make_dir(os.path_dirname(to))
+                await os.copy_file(from, to, true)
+        return ""
+    catch e:
+        return e.message
+
+# Progreso de las copias en curso o en cola, y los originales que ya se pueden borrar (kind: game | emu).
+get endpoint("/api/copies"):
+    require api_ok() else status(401)
+    List<Json> rows = await sqlite.query("select 'game' as kind, id, name, copy_from, copy_dest, copy_state, copy_total from games where copy_state != '' union all select 'emu', id, name, copy_from, copy_dest, copy_state, copy_total from emulators where copy_state != '' order by 1 desc, 2")
+    for Json r in rows:
+        r["copied"] = str(r["copy_state"]) == "copying" ? await size_of(str(r["copy_dest"])) : 0
+        r["original_exists"] = os.path_exists(str(r["copy_from"]))
+    return rows
+
+# Manda el original a la papelera (recuperable), solo si la copia está entera.
+fn void trash_original(string t, int id):
+    string sel = "select * from " + copy_table(t) + " where id = ? and copy_state = 'done'"
+    List<Json> rows = await sqlite.query(sel, id)
+    if len(rows) == 0:
+        abort(404)
+    Json g = rows[0]
+    string src = str(g["copy_from"])
+    string lib = await games_dir()
+    if src == "" or src.starts_with(lib + "/"):
+        abort(400)
+    if os.path_exists(src):
+        int copied = await size_of(str(g["copy_dest"]))
+        if copied < int(g["copy_total"]):
+            abort(409, "La copia no está completa: no se borra el original.")
+        string err = await to_trash(src)
+        if err != "":
+            abort(500, "No se pudo mover a la papelera: " + err)
+    string q = "update " + copy_table(t) + " set copy_state = '', copy_from = '' where id = ?"
+    await sqlite.exec(q, id)
+
+# Conservar el original: se olvida el aviso y no se toca nada.
+fn void keep_original(string t, int id):
+    string q = "update " + copy_table(t) + " set copy_state = '', copy_from = '' where id = ? and copy_state in ('done', 'error')"
+    await sqlite.exec(q, id)
+
+fn void retry_copy(string t, int id):
+    string q = "update " + copy_table(t) + " set copy_state = 'queued' where id = ? and copy_state = 'error'"
+    await sqlite.exec(q, id)
+
+post endpoint("/api/games/:id/trash-original", int id):
+    require api_ok() else status(401)
+    await trash_original("games", id)
+    return status(204)
+
+post endpoint("/api/games/:id/keep-original", int id):
+    require api_ok() else status(401)
+    await keep_original("games", id)
+    return status(204)
+
+post endpoint("/api/games/:id/retry-copy", int id):
+    require api_ok() else status(401)
+    await retry_copy("games", id)
+    return status(204)
+
+post endpoint("/api/emulators/:id/trash-original", int id):
+    require api_ok() else status(401)
+    await trash_original("emulators", id)
+    return status(204)
+
+post endpoint("/api/emulators/:id/keep-original", int id):
+    require api_ok() else status(401)
+    await keep_original("emulators", id)
+    return status(204)
+
+post endpoint("/api/emulators/:id/retry-copy", int id):
+    require api_ok() else status(401)
+    await retry_copy("emulators", id)
+    return status(204)
+
+get endpoint("/api/games-dir"):
+    require api_ok() else status(401)
+    return { "dir": await games_dir() }
+
+# Usar otra carpeta (una biblioteca movida o traída de otra máquina): se apunta y vale al volver a abrir la app.
+# Las rutas guardadas se corrigen solas en ese arranque (db.lux).
+post endpoint("/api/games-dir"):
+    require api_ok() else status(401)
+    string d = npath(form("dir", "").trim())
+    while d.ends_with("/") and len(d) > 1:
+        d = drop_end(d, 1)
+    require d.starts_with("/") or (is_win() and len(d) > 2 and d.slice(1, 3) == ":/") else status(400, "ruta no válida")
+    string ptr = os.getenv("PRISMA_POINTER", "")
+    require ptr != "" else status(400, "Esta es la versión portátil: la carpeta es la del programa. Para cambiarla, mueve la carpeta entera.")
+    await os.write_file(ptr, d + "\n")
+    return { "restart": d != await games_dir() }

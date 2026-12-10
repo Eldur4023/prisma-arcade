@@ -1,0 +1,125 @@
+# emulators.lux — la lista de emuladores: añadir uno (binario o AppImage, da igual), editarlo, quitarlo,
+# volver a detectar los instalados e instalar uno de Flathub.
+
+post endpoint("/api/emulators"):
+    require api_ok() else status(401)
+    string path = npath(form("exec", ""))
+    require path != "" and os.is_file(path) else status(400, "no existe el fichero")
+    await make_runnable(path)
+    Json guess = guess_emulator(path)
+    string name = form("name", "").trim()
+    string args = form("args", "")
+    string plats = form("platforms", "")
+    if name == "":
+        name = guess != null ? str(guess["name"]) : os.path_basename(path)
+    if args == "":
+        args = guess != null ? json.stringify(guess["args"]) : "[\"{rom}\"]"
+    if plats == "":
+        plats = guess != null ? str(guess["platforms"]) : ""
+    require_args(args)
+    string mode = form("copy", "none")
+    require mode == "none" or mode == "file" or mode == "folder" else status(400)
+    await sqlite.exec("insert into emulators(name, exec, args, platforms) values(?,?,?,?) on conflict(exec) do update set name = excluded.name, args = excluded.args, platforms = excluded.platforms",
+        name, path, args, plats)
+    List<Json> rows = await sqlite.query("select id from emulators where exec = ?", path)
+    int id = int(rows[0]["id"])
+    # Igual que los juegos: el emulador se queda su copia en la biblioteca y el original se puede borrar.
+    string warn = mode == "none" ? "" : await queue_copy("emulators", id, name, path, mode)
+    return { "ok": true, "id": id, "warning": warn }
+
+# args es una lista JSON de cadenas con {rom}: lo que el formulario escribe a mano se valida aquí.
+fn void require_args(string args):
+    try:
+        List<Json> a = json.parse(args)
+        for Json t in a:
+            str(t)
+    catch e:
+        abort(400, "args debe ser una lista JSON, p. ej. [\"-g\", \"{rom}\"]")
+
+post endpoint("/api/emulators/:id/update", int id):
+    require api_ok() else status(401)
+    require form("name", "").trim() != "" else status(400)
+    require_args(form("args", ""))
+    await sqlite.exec("update emulators set name = ?, args = ?, platforms = ? where id = ?", form("name", "").trim(), form("args", ""), form("platforms", ""), id)
+    return status(204)
+
+post endpoint("/api/emulators/:id/delete", int id):
+    require api_ok() else status(401)
+    List<Json> rows = await sqlite.query("select copy_dest, copy_state from emulators where id = ?", id)
+    require len(rows) > 0 else status(404)
+    string dest = str(rows[0]["copy_dest"])
+    string lib = await games_dir()
+    if form("files", "") == "1" and dest.starts_with(lib + "/") and os.path_exists(dest) and str(rows[0]["copy_state"]) != "copying":
+        string err = await to_trash(dest)
+        require err == "" else { "error": "No se pudo mover a la papelera: " + err }.status(500)
+    await sqlite.exec("update games set emulator_id = null where emulator_id = ?", id)
+    await sqlite.exec("delete from emulators where id = ?", id)
+    return status(204)
+
+# Pantalla completa al lanzar con un emulador conocido (play.lux añade su opción). Activado si no se ha tocado.
+get endpoint("/api/emu-fullscreen"):
+    require api_ok() else status(401)
+    return { "on": await setting("emu_fullscreen") != "0" }
+
+post endpoint("/api/emu-fullscreen"):
+    require api_ok() else status(401)
+    string v = form("on", "1") == "0" ? "0" : "1"
+    await sqlite.exec("insert into settings(k, v) values('emu_fullscreen', ?) on conflict(k) do update set v = excluded.v", v)
+    return status(204)
+
+# Abrir el emulador solo (sin juego), con su configuración portátil: para ajustarlo, instalar keys, etc.
+post endpoint("/api/emulators/:id/open", int id):
+    require api_ok() else status(401)
+    List<Json> rows = await sqlite.query("select * from emulators where id = ?", id)
+    require len(rows) > 0 else status(404)
+    Json e = rows[0]
+    if is_win():
+        proc.start(winpath(str(e["exec"])), [], { "stdout": "null", "stderr": "null" })
+        return status(204)
+    List<string> envs = await emu_env(e)
+    List<string> a = ["-f"]
+    if str(e["flatpak"]) != "":
+        a = a.concat(["flatpak", "run", "--filesystem=" + await emu_home(e)])
+        for string v in envs:
+            a.add("--env=" + v)
+        a.add(str(e["flatpak"]))
+    else:
+        a.add("env")
+        a = a.concat(envs)
+        a.add(str(e["exec"]))
+    await os.run("setsid", a)
+    return status(204)
+
+post endpoint("/api/emulators/detect"):
+    require api_ok() else status(401)
+    await detect_emulators()
+    return status(204)
+
+# Instala un emulador conocido de Flathub (para el usuario, sin contraseña). Va en segundo plano: la página
+# pregunta por /api/flatpak/status hasta que termina, y entonces se vuelve a detectar.
+post endpoint("/api/flatpak/install"):
+    require api_ok() else status(401)
+    string app_id = form("id", "")
+    bool known = false
+    for Json e in known_emulators():
+        if str(e["flatpak"]) == app_id and app_id != "":
+            known = true
+    require known and not is_win() else status(400)
+    require state.get("flatpak_handle", null) == null else status(409, "ya hay una instalación en curso")
+    int h = proc.start("flatpak", ["install", "-y", "--user", "--noninteractive", "flathub", app_id], { "stdout": "null", "stderr": "null" })
+    state.set("flatpak_handle", h)
+    state.set("flatpak_id", app_id)
+    return status(202)
+
+get endpoint("/api/flatpak/status"):
+    require api_ok() else status(401)
+    Json h = state.get("flatpak_handle", null)
+    if h == null:
+        return { "running": false }
+    Json code = await proc.wait(int(h), 0)
+    if code == null:
+        return { "running": true, "id": state.get("flatpak_id", "") }
+    proc.close(int(h))
+    state.remove("flatpak_handle")
+    await detect_emulators()
+    return { "running": false, "ok": int(code) == 0, "id": state.get("flatpak_id", "") }

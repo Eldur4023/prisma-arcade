@@ -1,7 +1,7 @@
 # Prisma Arcade
 
 Biblioteca de juegos de escritorio con aspecto de tienda de juegos y ventana de cristal (transparente, con desenfoque de KDE),
-hecha con [Lux](vendor/lux) igual que Lux Mail: ventana GTK/WebKit, backend en LuxScript, un solo binario.
+hecha con [Lux](vendor/lux): ventana GTK/WebKit, backend en LuxScript, un solo binario.
 
 Una sola biblioteca, sin separar por origen:
 

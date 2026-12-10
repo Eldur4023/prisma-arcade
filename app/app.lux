@@ -1,7 +1,7 @@
 # app.lux — Prisma Arcade: biblioteca de juegos de escritorio al estilo de una tienda de juegos.
 #
-# Una sola biblioteca para todo: los juegos de Lutris (se importan de su base de datos y se lanzan con
-# lutris:rungameid/N), programas de Linux, .exe de Windows (umu-run o wine) y ROMs de consola con su
+# Una sola biblioteca para todo: los juegos de Lutris (se importan de su base de datos como propios, sin
+# depender de Lutris para lanzarlos), programas de Linux, .exe de Windows (umu-run o wine) y ROMs de consola con su
 # emulador. En la interfaz no hay distinción: cada juego tiene su carátula, su tiempo de juego y JUGAR.
 # Backend en LuxScript, interfaz HTML/JS servida por loopback en una ventana GTK/WebKit transparente.
 import sqlite

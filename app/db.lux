@@ -1,8 +1,8 @@
 # db.lux — esquema y arranque.
 #
-# games es la biblioteca única. kind dice solo CÓMO se lanza ('lutris', 'native', 'windows', 'rom'); la
-# interfaz no los separa. Los de Lutris se reimportan de su base de datos (lutris.lux): Lutris es quien
-# manda en su nombre, plataforma y tiempo de juego. Los demás los mide Prisma Arcade (play.lux).
+# games es la biblioteca única. kind dice solo CÓMO se lanza ('native', 'windows', 'rom'; 'lutris' solo queda en
+# filas antiguas que no se pudieron convertir); la interfaz no los separa. Los de Lutris se importan como propios
+# (lutris.lux, lutris_id evita duplicarlos) y, como todos, los lanza y los mide Prisma Arcade (play.lux).
 # emulators: binarios, AppImages o Flatpaks; args es una lista JSON con {rom} (y {core} en RetroArch).
 
 on start:

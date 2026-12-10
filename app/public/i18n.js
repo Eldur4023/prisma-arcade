@@ -92,8 +92,8 @@ const I18N = {
     "Covers, headers and logos are found automatically: on Steam for PC games, the Nintendo eShop for Switch, 3DS and Wii U, Wikimedia Commons for logos and libretro-thumbnails for classic ROMs (by file name). With a free <b>SteamGridDB</b> key (steamgriddb.com → Preferences → API) many more are found, for any platform.":
       "Carátulas, cabeceras y logos se buscan solos: en Steam para los juegos de PC, en la eShop de Nintendo para Switch, 3DS y Wii U, en Wikimedia Commons los logos y en libretro-thumbnails las ROMs clásicas (por el nombre del fichero). Con una clave gratuita de <b>SteamGridDB</b> (steamgriddb.com → Preferencias → API) se encuentran muchas más, de cualquier plataforma.",
     "SteamGridDB API key": "Clave de la API de SteamGridDB", "Search again for missing images": "Volver a buscar las imágenes que faltan",
-    "Games installed in Lutris show up in the library on their own and launch through Lutris (Wine, DXVK and runners included). To install a new one from its sources, open it:":
-      "Los juegos instalados en Lutris aparecen solos en la biblioteca y se lanzan con Lutris (Wine, DXVK y runners incluidos). Para instalar uno nuevo desde sus fuentes, ábrelo:",
+    "Games installed in Lutris are imported into the library on their own (their .exe and Wine prefix) and launch from Prisma Arcade. To install a new one from its sources, open it:":
+      "Los juegos instalados en Lutris se importan solos a la biblioteca (su .exe y su prefijo de Wine) y se lanzan desde Prisma Arcade. Para instalar uno nuevo desde sus fuentes, ábrelo:",
     "Open Lutris": "Abrir Lutris", "One game": "Un juego", "ROM folder": "Carpeta de ROMs", "Name": "Nombre", "Folder": "Carpeta", "Emulator": "Emulador",
     "Advanced": "Avanzado", "Extra arguments": "Argumentos extra", "(default)": "(por defecto)", "Working folder": "Carpeta de trabajo", "(the executable's)": "(la del ejecutable)",
     "Vertical cover": "Carátula vertical", "(none)": "(ninguna)", "Header image": "Imagen de cabecera", "(the cover)": "(la carátula)", "Cancel": "Cancelar",
@@ -200,8 +200,8 @@ const I18N = {
     "Covers, headers and logos are found automatically: on Steam for PC games, the Nintendo eShop for Switch, 3DS and Wii U, Wikimedia Commons for logos and libretro-thumbnails for classic ROMs (by file name). With a free <b>SteamGridDB</b> key (steamgriddb.com → Preferences → API) many more are found, for any platform.":
       "Copertine, intestazioni e loghi si trovano da soli: su Steam per i giochi PC, nell'eShop di Nintendo per Switch, 3DS e Wii U, su Wikimedia Commons i loghi e su libretro-thumbnails le ROM classiche (dal nome del file). Con una chiave gratuita di <b>SteamGridDB</b> (steamgriddb.com → Preferences → API) se ne trovano molte di più, per qualsiasi piattaforma.",
     "SteamGridDB API key": "Chiave API di SteamGridDB", "Search again for missing images": "Cerca di nuovo le immagini mancanti",
-    "Games installed in Lutris show up in the library on their own and launch through Lutris (Wine, DXVK and runners included). To install a new one from its sources, open it:":
-      "I giochi installati in Lutris compaiono da soli nella libreria e si avviano con Lutris (Wine, DXVK e runner inclusi). Per installarne uno nuovo dalle sue fonti, aprilo:",
+    "Games installed in Lutris are imported into the library on their own (their .exe and Wine prefix) and launch from Prisma Arcade. To install a new one from its sources, open it:":
+      "I giochi installati in Lutris vengono importati da soli nella libreria (il loro .exe e il prefisso di Wine) e si avviano da Prisma Arcade. Per installarne uno nuovo dalle sue fonti, aprilo:",
     "Open Lutris": "Apri Lutris", "One game": "Un gioco", "ROM folder": "Cartella di ROM", "Name": "Nome", "Folder": "Cartella", "Emulator": "Emulatore",
     "Advanced": "Avanzate", "Extra arguments": "Argomenti extra", "(default)": "(predefinito)", "Working folder": "Cartella di lavoro", "(the executable's)": "(quella dell'eseguibile)",
     "Vertical cover": "Copertina verticale", "(none)": "(nessuna)", "Header image": "Immagine di intestazione", "(the cover)": "(la copertina)", "Cancel": "Annulla",
@@ -307,8 +307,8 @@ const I18N = {
     "Covers, headers and logos are found automatically: on Steam for PC games, the Nintendo eShop for Switch, 3DS and Wii U, Wikimedia Commons for logos and libretro-thumbnails for classic ROMs (by file name). With a free <b>SteamGridDB</b> key (steamgriddb.com → Preferences → API) many more are found, for any platform.":
       "Jaquettes, bannières et logos sont trouvés automatiquement : sur Steam pour les jeux PC, l'eShop Nintendo pour Switch, 3DS et Wii U, Wikimedia Commons pour les logos et libretro-thumbnails pour les ROM classiques (d'après le nom du fichier). Avec une clé gratuite <b>SteamGridDB</b> (steamgriddb.com → Preferences → API), on en trouve bien plus, pour toutes les plateformes.",
     "SteamGridDB API key": "Clé API SteamGridDB", "Search again for missing images": "Rechercher à nouveau les images manquantes",
-    "Games installed in Lutris show up in the library on their own and launch through Lutris (Wine, DXVK and runners included). To install a new one from its sources, open it:":
-      "Les jeux installés dans Lutris apparaissent seuls dans la bibliothèque et se lancent via Lutris (Wine, DXVK et runners compris). Pour en installer un nouveau depuis ses sources, ouvrez-le :",
+    "Games installed in Lutris are imported into the library on their own (their .exe and Wine prefix) and launch from Prisma Arcade. To install a new one from its sources, open it:":
+      "Les jeux installés dans Lutris sont importés seuls dans la bibliothèque (leur .exe et leur préfixe Wine) et se lancent depuis Prisma Arcade. Pour en installer un nouveau depuis ses sources, ouvrez-le :",
     "Open Lutris": "Ouvrir Lutris", "One game": "Un jeu", "ROM folder": "Dossier de ROM", "Name": "Nom", "Folder": "Dossier", "Emulator": "Émulateur",
     "Advanced": "Avancé", "Extra arguments": "Arguments supplémentaires", "(default)": "(par défaut)", "Working folder": "Dossier de travail", "(the executable's)": "(celui de l'exécutable)",
     "Vertical cover": "Jaquette verticale", "(none)": "(aucune)", "Header image": "Image d'en-tête", "(the cover)": "(la jaquette)", "Cancel": "Annuler",
@@ -414,8 +414,8 @@ const I18N = {
     "Covers, headers and logos are found automatically: on Steam for PC games, the Nintendo eShop for Switch, 3DS and Wii U, Wikimedia Commons for logos and libretro-thumbnails for classic ROMs (by file name). With a free <b>SteamGridDB</b> key (steamgriddb.com → Preferences → API) many more are found, for any platform.":
       "Cover, Banner und Logos werden automatisch gefunden: auf Steam für PC-Spiele, im Nintendo eShop für Switch, 3DS und Wii U, auf Wikimedia Commons für Logos und bei libretro-thumbnails für klassische ROMs (nach Dateiname). Mit einem kostenlosen <b>SteamGridDB</b>-Schlüssel (steamgriddb.com → Preferences → API) werden viel mehr gefunden, für jede Plattform.",
     "SteamGridDB API key": "SteamGridDB-API-Schlüssel", "Search again for missing images": "Fehlende Bilder erneut suchen",
-    "Games installed in Lutris show up in the library on their own and launch through Lutris (Wine, DXVK and runners included). To install a new one from its sources, open it:":
-      "In Lutris installierte Spiele erscheinen von selbst in der Bibliothek und starten über Lutris (inklusive Wine, DXVK und Runner). Um ein neues aus seinen Quellen zu installieren, öffne es:",
+    "Games installed in Lutris are imported into the library on their own (their .exe and Wine prefix) and launch from Prisma Arcade. To install a new one from its sources, open it:":
+      "In Lutris installierte Spiele werden von selbst in die Bibliothek importiert (ihre .exe und ihr Wine-Präfix) und starten aus Prisma Arcade. Um ein neues aus seinen Quellen zu installieren, öffne es:",
     "Open Lutris": "Lutris öffnen", "One game": "Ein Spiel", "ROM folder": "ROM-Ordner", "Name": "Name", "Folder": "Ordner", "Emulator": "Emulator",
     "Advanced": "Erweitert", "Extra arguments": "Zusätzliche Argumente", "(default)": "(Standard)", "Working folder": "Arbeitsordner", "(the executable's)": "(der der Programmdatei)",
     "Vertical cover": "Hochformat-Cover", "(none)": "(keines)", "Header image": "Bannerbild", "(the cover)": "(das Cover)", "Cancel": "Abbrechen",

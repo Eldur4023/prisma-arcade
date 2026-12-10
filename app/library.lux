@@ -108,7 +108,7 @@ post endpoint("/api/games/:id/favorite", int id):
     await sqlite.exec("update games set favorite = ? where id = ?", form("on", "") == "1" ? 1 : 0, id)
     return status(204)
 
-# Un juego de Lutris solo se oculta (volvería en la próxima sincronización); el resto se borra. Con files=1 la copia
+# Un juego importado de Lutris solo se oculta (volvería en la próxima importación); el resto se borra. Con files=1 la copia
 # de la biblioteca (y solo ella: nada fuera de la carpeta de juegos) va a la papelera.
 post endpoint("/api/games/:id/delete", int id):
     require api_ok() else status(401)
@@ -119,8 +119,8 @@ post endpoint("/api/games/:id/delete", int id):
     if form("files", "") == "1" and dest.starts_with(lib + "/") and os.path_exists(dest) and str(rows[0]["copy_state"]) != "copying":
         string err = await to_trash(dest)
         require err == "" else { "error": "Couldn't move to trash: " + err }.status(500)
-    await sqlite.exec("update games set hidden = 1 where id = ? and kind = 'lutris'", id)
-    await sqlite.exec("delete from games where id = ? and kind != 'lutris'", id)
+    await sqlite.exec("update games set hidden = 1 where id = ? and lutris_id is not null", id)
+    await sqlite.exec("delete from games where id = ? and lutris_id is null", id)
     await sqlite.exec("delete from game_categories where game_id = ? and game_id not in (select id from games)", id)
     for string f in os.glob("data/art/" + str(id) + "-*"):
         os.remove_file(f)

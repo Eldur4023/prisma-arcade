@@ -20,8 +20,9 @@ download it and put it in place of the program. No compiler or git is needed.
 
 ## One library for everything
 
-- **Lutris**: installed games are imported from `~/.local/share/lutris/pga.db` (read only) and launched with
-  `lutris lutris:rungameid/N`. Lutris still installs and configures them (Wine, DXVK, runners).
+- **Lutris** (optional import): installed Wine and Linux games are read from `~/.local/share/lutris/pga.db` and
+  their YAML (read only) and become regular Prisma Arcade games: their `.exe` and Wine prefix, or their binary.
+  Prisma Arcade launches and tracks them itself; Lutris is not needed to play them.
 - **Linux**: a binary, script or AppImage.
 - **Windows**: an `.exe`, with `umu-run` if installed, otherwise `wine` (default prefix inside the library).
 - **Consoles**: ROM + emulator. An emulator is a binary, an AppImage or a Flatpak, recognised by its name

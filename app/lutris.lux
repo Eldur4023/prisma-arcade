@@ -1,7 +1,8 @@
 # lutris.lux — importa la biblioteca de Lutris y detecta los emuladores instalados.
 #
 # La base de datos de Lutris (pga.db) se lee con el cliente sqlite3 en modo solo lectura: Prisma Arcade nunca
-# escribe en ella. Lutris sigue siendo quien instala, configura (Wine, DXVK…) y lanza esos juegos.
+# escribe en ella. Lutris es solo una fuente para importar: cada juego entra como uno propio (su .exe y su prefijo
+# de Wine, o su binario de Linux) y desde entonces lo lanza y lo mide Prisma Arcade, sin pasar por Lutris.
 
 fn string lutris_dir():
     return home() + "/.local/share/lutris"
@@ -13,30 +14,57 @@ fn void lutris_sync():
     if not os.path_exists(db):
         return
     Json r = await os.run("sqlite3", ["-readonly", "-json", db,
-        "select id, name, slug, coalesce(platform, '') as platform, coalesce(playtime, 0) as playtime, coalesce(lastplayed, 0) as lastplayed from games where installed = 1"])
+        "select id, name, slug, coalesce(runner, '') as runner, coalesce(configpath, '') as configpath, coalesce(playtime, 0) as playtime, coalesce(lastplayed, 0) as lastplayed from games where installed = 1"])
     if int(r["status"]) != 0:
         log.warn("lutris: no se pudo leer pga.db: " + str(r["stderr"]))
         return
     string out = str(r["stdout"]).trim()
     List<Json> rows = out == "" ? [] : json.parse(out)
-    List<int> ids = []
     for Json g in rows:
         int lid = int(g["id"])
-        ids.add(lid)
-        string platform = str(g["platform"]) == "" ? "Windows" : str(g["platform"])
-        List<Json> have = await sqlite.query("select id from games where lutris_id = ?", lid)
+        List<Json> have = await sqlite.query("select id, kind from games where lutris_id = ?", lid)
+        # Ya importado: es de Prisma Arcade (se puede editar), Lutris no lo vuelve a tocar.
+        if len(have) > 0 and str(have[0]["kind"]) != "lutris":
+            continue
+        Json own = await lutris_import(g)
+        if own == null:
+            continue
         if len(have) == 0:
-            await sqlite.exec("insert into games(name, platform, kind, lutris_id, lutris_slug, playtime, lastplayed) values(?,?,'lutris',?,?,?,?)",
-                str(g["name"]), platform, lid, str(g["slug"]), float(g["playtime"]), int(g["lastplayed"]))
+            await sqlite.exec("insert into games(name, platform, kind, exe, args, prefix, lutris_id, lutris_slug, playtime, lastplayed) values(?,?,?,?,?,?,?,?,?,?)",
+                str(g["name"]), str(own["platform"]), str(own["kind"]), str(own["exe"]), str(own["args"]), str(own["prefix"]), lid, str(g["slug"]), float(g["playtime"]), int(g["lastplayed"]))
         else:
-            # max(): una partida lanzada desde Prisma Arcade ya puso lastplayed antes de que Lutris lo guarde.
-            await sqlite.exec("update games set name = ?, platform = ?, lutris_slug = ?, playtime = ?, lastplayed = max(lastplayed, ?) where lutris_id = ?",
-                str(g["name"]), platform, str(g["slug"]), float(g["playtime"]), int(g["lastplayed"]), lid)
-    # Desinstalado o borrado en Lutris: fuera de la biblioteca.
-    if len(ids) == 0:
-        await sqlite.exec("delete from games where kind = 'lutris'")
-    else:
-        await sqlite.exec("delete from games where kind = 'lutris' and lutris_id not in (?)", ids)
+            # De versiones anteriores (kind 'lutris', lanzado por Lutris): pasa a ser propio y conserva tiempo y categorías.
+            await sqlite.exec("update games set platform = ?, kind = ?, exe = ?, args = ?, prefix = ? where id = ?",
+                str(own["platform"]), str(own["kind"]), str(own["exe"]), str(own["args"]), str(own["prefix"]), int(have[0]["id"]))
+
+# Lo que hace falta para lanzar un juego de Lutris sin Lutris, sacado de su YAML (games/<configpath>.yml);
+# null si no se puede (sin ejecutable o con un runner que no sea wine ni linux).
+# shortcut: no se copian el entorno (system.env) ni la versión de Wine/Proton de Lutris: se lanza con umu-run y su
+# Proton por defecto (o wine); si un juego necesita otra cosa, se ajustan sus argumentos o se usa un .sh.
+fn Json lutris_import(Json g):
+    string runner = str(g["runner"])
+    if runner != "wine" and runner != "linux":
+        return null
+    string f = lutris_dir() + "/games/" + str(g["configpath"]) + ".yml"
+    if str(g["configpath"]) == "" or not os.path_exists(f):
+        return null
+    # PyYAML viene con Lutris (está escrito en Python).
+    Json r = await os.run("python3", ["-c", "import sys, json, yaml; c = yaml.safe_load(open(sys.argv[1])) or {}; print(json.dumps(c.get('game') or {}))", f])
+    if int(r["status"]) != 0:
+        log.warn("lutris: no se pudo leer " + f + ": " + str(r["stderr"]))
+        return null
+    Json game = json.parse(str(r["stdout"]))
+    string exe = game["exe"] == null ? "" : str(game["exe"]).trim()
+    if exe == "":
+        return null
+    string args = game["args"] == null ? "" : str(game["args"]).trim()
+    if runner == "linux":
+        return { "platform": "Linux", "kind": "native", "exe": exe, "args": args, "prefix": "" }
+    string prefix = game["prefix"] == null ? "" : str(game["prefix"]).trim()
+    # Sin prefijo en el YAML pero con el .exe dentro de uno (…/drive_c/…): ese es su prefijo.
+    if prefix == "" and exe.contains("/drive_c/"):
+        prefix = exe.slice(0, exe.index_of("/drive_c/"))
+    return { "platform": "Windows", "kind": "windows", "exe": exe, "args": args, "prefix": prefix }
 
 every "2m":
     await lutris_sync()

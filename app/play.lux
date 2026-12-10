@@ -42,14 +42,6 @@ fn Json launch_command(Json g):
             a.add("wine")
         a.add(exe)
         return { "cmd": "env", "args": a.concat(extra) }
-
-# El Proton más reciente instalado (GE-Proton antes que otros) en las carpetas de Steam; "" si no hay.
-fn string find_proton():
-    Json r = await os.run("sh", ["-c", "for d in \"$HOME/.local/share/Steam/compatibilitytools.d\" \"$HOME/.steam/root/compatibilitytools.d\"; do ls -1dv \"$d\"/GE-Proton*/proton 2>/dev/null; done | tail -1; for d in \"$HOME/.local/share/Steam/compatibilitytools.d\" \"$HOME/.steam/root/compatibilitytools.d\"; do ls -1dv \"$d\"/*/proton 2>/dev/null; done | tail -1"])
-    for string l in str(r["stdout"]).split("\n"):
-        if l.trim() != "":
-            return os.path_dirname(l.trim())
-    return ""
     # ROM: el emulador elegido o el primero que declare esa plataforma.
     List<Json> emus = []
     if g["emulator_id"] != null:
@@ -88,6 +80,14 @@ fn string find_proton():
         return { "cmd": "flatpak", "args": fa.concat(a) }
     envs.add(str(e["exec"]))
     return { "cmd": "env", "args": envs.concat(a) }
+
+# El Proton más reciente instalado (GE-Proton antes que otros) en las carpetas de Steam; "" si no hay.
+fn string find_proton():
+    Json r = await os.run("sh", ["-c", "for d in \"$HOME/.local/share/Steam/compatibilitytools.d\" \"$HOME/.steam/root/compatibilitytools.d\"; do ls -1dv \"$d\"/GE-Proton*/proton 2>/dev/null; done | tail -1; for d in \"$HOME/.local/share/Steam/compatibilitytools.d\" \"$HOME/.steam/root/compatibilitytools.d\"; do ls -1dv \"$d\"/*/proton 2>/dev/null; done | tail -1"])
+    for string l in str(r["stdout"]).split("\n"):
+        if l.trim() != "":
+            return os.path_dirname(l.trim())
+    return ""
 
 # Carpeta portátil de un emulador: la suya si está en la biblioteca (Emuladores/eden), si no Emuladores/<nombre>.
 fn string emu_home(Json e):

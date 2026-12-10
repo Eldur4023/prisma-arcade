@@ -23,13 +23,33 @@ fn Json launch_command(Json g):
         string pfx = str(g["prefix"]) != "" ? str(g["prefix"]) : await games_dir() + "/Wine"
         os.make_dir(pfx)
         a.add("WINEPREFIX=" + pfx)
+        string proton = await find_proton()
         if await which("umu-run") != "":
             a.add("GAMEID=umu-default")
+            # Con un Proton ya instalado, umu-run no descarga el suyo.
+            if proton != "":
+                a.add("PROTONPATH=" + proton)
             a.add("umu-run")
+        else if proton != "":
+            # Proton sin umu: usa <datos>/pfx como prefijo; como hace umu, pfx -> . deja el prefijo donde está.
+            if not os.path_exists(pfx + "/pfx"):
+                await os.run("ln", ["-s", ".", pfx + "/pfx"])
+            a.add("STEAM_COMPAT_DATA_PATH=" + pfx)
+            a.add("STEAM_COMPAT_CLIENT_INSTALL_PATH=" + home() + "/.local/share/Steam")
+            a.add(proton + "/proton")
+            a.add("waitforexitandrun")
         else:
             a.add("wine")
         a.add(exe)
         return { "cmd": "env", "args": a.concat(extra) }
+
+# El Proton más reciente instalado (GE-Proton antes que otros) en las carpetas de Steam; "" si no hay.
+fn string find_proton():
+    Json r = await os.run("sh", ["-c", "for d in \"$HOME/.local/share/Steam/compatibilitytools.d\" \"$HOME/.steam/root/compatibilitytools.d\"; do ls -1dv \"$d\"/GE-Proton*/proton 2>/dev/null; done | tail -1; for d in \"$HOME/.local/share/Steam/compatibilitytools.d\" \"$HOME/.steam/root/compatibilitytools.d\"; do ls -1dv \"$d\"/*/proton 2>/dev/null; done | tail -1"])
+    for string l in str(r["stdout"]).split("\n"):
+        if l.trim() != "":
+            return os.path_dirname(l.trim())
+    return ""
     # ROM: el emulador elegido o el primero que declare esa plataforma.
     List<Json> emus = []
     if g["emulator_id"] != null:

@@ -5,7 +5,8 @@
 #   3ds-<código>           Nintendo 3DS (.3ds/.cci/.cxi/.cia sin cifrar: el del product code CTR-P-AMKP)
 #   gba-<código>           Game Boy Advance
 #   wii-<id> / gc-<id>     Wii y GameCube (6 caracteres del disco: RMCP01)
-#   switch-<title id>      Switch (16 cifras hex, del nombre del fichero: los .xci/.nsp van cifrados)
+#   switch-<title id>      Switch (16 cifras hex: del nombre del fichero, del .tik de un .nsp o de la cabecera
+#                          de una NCA, descifrada con la header_key de las prod.keys del emulador; o del log)
 #   ps1-/ps2-/psp-<serial> PlayStation, PS2 y PSP (SLUS-20312: de SYSTEM.CNF o UMD_DATA.BIN en .iso, .bin o .cue;
 #                          del PARAM.SFO en un .pbp)
 #   gog-<id>               juegos de GOG (su goggame-<id>.info junto al ejecutable)
@@ -62,6 +63,22 @@ fn int le32(List<int> b, int i):
 
 fn int read_u32(string path, int offset):
     return le32(await read_u8s(path, offset, 4), 0)
+
+fn int le64(List<int> b, int i):
+    return le32(b, i) + le32(b, i + 4) * 4294967296
+
+# La cadena terminada en 0 que empieza en b[at].
+fn string cstring(List<int> b, int at):
+    List<int> out = []
+    int i = at
+    while i < len(b) and b[i] != 0:
+        out.add(b[i])
+        i = i + 1
+    return bytes_text(out, false)
+
+# El id del juego base: el de una actualización es el mismo acabado en 800.
+fn string switch_base(string tid):
+    return tid.ends_with("800") ? tid.slice(0, 13) + "000" : tid
 
 # Un title id de Switch (01 + 14 cifras hex) dentro del nombre del fichero: "Juego [010051F0207B2000].nsp".
 fn string switch_tid(string name):
@@ -206,11 +223,161 @@ fn string rom_gid(string platform, string exe):
         return len(code) == 6 ? (platform == "Wii" ? "wii-" : "gc-") + code : ""
     if platform == "Nintendo Switch":
         string tid = switch_tid(os.path_basename(exe))
-        return tid != "" ? "switch-" + tid : ""
+        if tid == "":
+            tid = await switch_file_tid(exe)
+        return tid != "" ? "switch-" + switch_base(tid) : ""
     if platform == "PlayStation" or platform == "PlayStation 2" or platform == "PSP":
         string serial = ext == ".pbp" ? await pbp_serial(exe) : await ps_serial(platform, exe)
         string sys = platform == "PSP" ? "psp-" : platform == "PlayStation 2" ? "ps2-" : "ps1-"
         return serial != "" ? sys + serial : ""
+    return ""
+
+# ── Switch: el title id de dentro del fichero ───────────────────────────────────────────────────────────────────
+# .xci: particiones HFS0 (la "secure" lleva las NCA). .nsp: un PFS0 con las NCA y, si va con titlekey, un
+# <rights id>.tik cuyo nombre empieza por el title id. La cabecera de una NCA va cifrada (AES-128-XTS) con la
+# header_key de las prod.keys que el emulador ya tiene; openssl no trae XTS, así que se hace sobre AES-ECB.
+# shortcut: solo Linux (openssl y printf); en Windows queda el nombre del fichero o el log del emulador.
+
+# Ficheros de un HFS0 (hfs = true) o PFS0: [{name, at, size}].
+fn List<Json> pfs_entries(string path, int off, bool hfs):
+    List<Json> out = []
+    List<int> h = await read_u8s(path, off, 16)
+    if len(h) < 16 or h[1] != 70 or h[2] != 83 or h[3] != 48:
+        return out
+    int n = le32(h, 4)
+    int ss = le32(h, 8)
+    int es = hfs ? 64 : 24
+    if n <= 0 or n > 4096 or ss > 1048576:
+        return out
+    List<int> ents = await read_u8s(path, off + 16, n * es)
+    List<int> st = await read_u8s(path, off + 16 + n * es, ss)
+    int data = off + 16 + n * es + ss
+    for int i in range(0, n):
+        int e = i * es
+        if e + 20 <= len(ents):
+            out.add({ "name": cstring(st, le32(ents, e + 16)), "at": data + le64(ents, e), "size": le64(ents, e + 8) })
+    return out
+
+# La header_key de las prod.keys de algún emulador de Switch (o de ~/.switch). "" si no hay.
+fn string switch_header_key():
+    List<string> files = [home() + "/.switch/prod.keys"]
+    for Json e in await sqlite.query("select * from emulators where platforms like '%Nintendo Switch%'"):
+        string data = await emu_home(e) + "/data"
+        Json subs = os.list_dir(data)
+        if subs != null:
+            for Json sub in subs:
+                files.add(data + "/" + str(sub) + "/keys/prod.keys")
+    for string f in files:
+        if os.is_file(f) and os.file_size(f) < 1048576:
+            for string line in (await os.read_file(f)).split("\n"):
+                List<string> kv = line.split("=")
+                if len(kv) == 2 and kv[0].trim() == "header_key":
+                    string k = kv[1].trim().lower()
+                    if len(k) == 64:
+                        return k
+    return ""
+
+fn string octal3(int b):
+    int a = b / 64
+    int r = b - a * 64
+    int c = r / 8
+    return "\\" + str(a) + str(c) + str(r - c * 8)
+
+# AES-128-ECB de unos bloques con openssl (sin relleno).
+fn List<int> aes_ecb(string key, List<int> data, bool dec):
+    string esc = ""
+    for int b in data:
+        esc = esc + octal3(b)
+    string cmd = "printf \"$0\" | openssl enc -aes-128-ecb " + (dec ? "-d " : "") + "-K \"$1\" -nopad 2>/dev/null | od -An -v -tu1"
+    Json r = await os.run("sh", ["-c", cmd, esc, key])
+    List<int> out = []
+    for string w in str(r["stdout"]).replace("\n", " ").split(" "):
+        if w != "":
+            out.add(int(w))
+    return out
+
+# El tweak de XTS por α en GF(2^128) (el del bloque siguiente).
+fn List<int> xts_next(List<int> t):
+    List<int> out = []
+    int carry = 0
+    for int b in t:
+        int hi = b >= 128 ? 1 : 0
+        out.add((b * 2 - hi * 256) + carry)
+        carry = hi
+    if carry == 1:
+        out[0] = xor8(out[0], 135)
+    return out
+
+fn int xor8(int a, int b):
+    int out = 0
+    int bit = 1
+    int x = a
+    int y = b
+    for int i in range(0, 8):
+        if x % 2 != y % 2:
+            out = out + bit
+        x = (x - x % 2) / 2
+        y = (y - y % 2) / 2
+        bit = bit * 2
+    return out
+
+fn List<int> xor_list(List<int> a, List<int> b):
+    List<int> out = []
+    for int i in range(0, len(a)):
+        out.add(xor8(a[i], b[i]))
+    return out
+
+# El title id de una NCA: descifra los 32 primeros bytes del sector 1 de su cabecera (magic y program id).
+fn string nca_tid(string path, int at, string key):
+    List<int> c = await read_u8s(path, at + 512, 32)
+    if len(c) < 32:
+        return ""
+    List<int> iv = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+    List<int> t0 = await aes_ecb(key.slice(32), iv, false)
+    if len(t0) < 16:
+        return ""
+    List<int> t = t0 + xts_next(t0)
+    List<int> p = xor_list(await aes_ecb(key.slice(0, 32), xor_list(c, t), true), t)
+    if len(p) < 24 or p[0] != 78 or p[1] != 67 or p[2] != 65:
+        return ""
+    string hex = "0123456789ABCDEF"
+    List<string> hx = hex.split("")
+    string tid = ""
+    for int i in range(0, 8):
+        int b = p[23 - i]
+        int hi = b / 16
+        tid = tid + hx[hi] + hx[b - hi * 16]
+    return tid
+
+fn string switch_file_tid(string exe):
+    if is_win():
+        return ""
+    string ext = os.path_ext(exe).lower()
+    List<Json> ncas = []
+    if ext == ".xci":
+        if await read_ascii(exe, 256, 4) != "HEAD":
+            return ""
+        for Json part in await pfs_entries(exe, le64(await read_u8s(exe, 304, 8), 0), true):
+            if str(part["name"]) == "secure":
+                ncas = await pfs_entries(exe, int(part["at"]), true)
+    else if ext == ".nsp":
+        ncas = await pfs_entries(exe, 0, false)
+        for Json f in ncas:
+            string tid = switch_tid(str(f["name"]))
+            if str(f["name"]).ends_with(".tik") and tid != "":
+                return tid
+    else:
+        return ""
+    string key = await switch_header_key()
+    if key == "":
+        return ""
+    int tried = 0
+    for Json f in ncas:
+        if str(f["name"]).ends_with(".nca") and tried < 4:
+            tried = tried + 1
+            string tid = await nca_tid(exe, int(f["at"]), key)
+            if tid != "":
+                return tid
     return ""
 
 # Muchos juegos de Steam llevan steam_appid.txt junto al ejecutable: el id exacto, sin buscar el nombre.
@@ -313,10 +480,27 @@ fn bool valid_gid(string id):
             return false
     return true
 
+# Switch por title id (api.nlib.cc): el icono como portada y el banner como cabecera.
+fn Json from_nlib(Json g, List<string> need):
+    Json got = {}
+    Json r = await fetch_json("https://api.nlib.cc/nx/" + encoding.url_encode(str(g["gid"]).slice(7)), [])
+    if r == null:
+        return got
+    Json files = { "cover": r["icon"], "hero": r["banner"] }
+    for string kind in need:
+        string src = files[kind] != null ? str(files[kind]).replace("http://", "https://") : ""
+        if kind != "logo" and src.starts_with("https://"):
+            string dest = "data/art/" + str(g["id"]) + "-" + kind + ".jpg"
+            if await fetch_to(src, dest, []):
+                got[kind] = dest
+    return got
+
 # Portada de GameTDB por código (DS, 3DS, Wii, GameCube): exacta, sin buscar por nombre.
 fn Json from_gametdb(Json g, List<string> need):
     Json got = {}
     string gid = str(g["gid"])
+    if gid.starts_with("switch-"):
+        return await from_nlib(g, need)
     if not need.contains("cover"):
         return got
     string sys = ""

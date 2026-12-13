@@ -107,6 +107,9 @@ fn string catalog_name(string gid, bool full):
         string key = await setting("sgdb_key")
         Json r = key == "" ? null : await fetch_json("https://www.steamgriddb.com/api/v2/games/id/" + encoding.url_encode(code), ["Authorization: Bearer " + key])
         return r != null and r["data"] != null ? str(r["data"]["name"]) : ""
+    if str(k["sys"]) == "switch":
+        Json r = await fetch_json("https://api.nlib.cc/nx/" + encoding.url_encode(code), [])
+        return r != null and r["name"] != null ? str(r["name"]).replace("™", "").replace("®", "").trim() : ""
     if not await catalog_load(str(k["sys"])):
         return ""
     List<Json> rows = await sqlite.query("select name from catalog where sys = ? and code = ?", str(k["sys"]), str(k["code"]))

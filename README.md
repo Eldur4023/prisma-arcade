@@ -49,7 +49,9 @@ Every game gets a universal id, `<source>-<that source's own id>`, the same on e
 `steam-<appid>` for PC games on Steam (from a `steam_appid.txt` next to the executable, else the store); `nds-`, `3ds-`, `gba-` + the 4-letter game code and `wii-`, `gc-` + the 6-character
 disc id, read from the ROM's header (`.nds`, `.3ds`/`.cci`/unencrypted `.cia`, `.gba`, `.iso`/`.gcm`/`.wbfs`/`.rvz`/`.ciso`);
 `ps1-`, `ps2-`, `psp-` + the disc's serial (`SYSTEM.CNF` / `UMD_DATA.BIN` in `.iso`, raw `.bin` or `.cue`; `PARAM.SFO` in a `.pbp`);
-`switch-<title id>` from the file name or, after the first launch, from the emulator's log; `gog-<id>` from a GOG
+`switch-<title id>` from the file name, from inside an `.xci`/`.nsp` (its ticket, or an NCA header decrypted with the
+`header_key` of the `prod.keys` your Switch emulator already has; Linux, with `openssl`) or, after the first launch,
+from the emulator's log, with updates mapped to their base game and name, icon and banner from api.nlib.cc; `gog-<id>` from a GOG
 install's `goggame-<id>.info`; `sgdb-<id>` for what only SteamGridDB knows (old PC games, Valorant…, with a key);
 `unknown-<uuid>` otherwise. A catalog built from the No-Intro and Redump lists in libretro-database (downloaded per
 system the first time it's needed) names a ROM from its code when it's added (Steam, GOG and SteamGridDB ids are named by their stores), and gives libretro-thumbnails its exact

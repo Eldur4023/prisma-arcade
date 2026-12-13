@@ -615,6 +615,12 @@ $$("[data-pick]").forEach((b) => (b.onclick = async () => {
       if (p && (form.platform.value === "Linux" || form.platform.value === "Windows")) { form.platform.value = p.name; syncGameForm(); }
     }
   }
+  // El catálogo (No-Intro/Redump) sabe el nombre de la ROM por el código de su cabecera.
+  if (b.dataset.pick === "exe" && form === gf) {
+    const guessed = form.name.value;
+    api(`/api/identify?exe_in=${encodeURIComponent(r.path)}&platform=${encodeURIComponent(form.platform.value)}`)
+      .then((id) => { if (id.name && form.name.value === guessed) form.name.value = id.name; }).catch(() => {});
+  }
   if (b.dataset.pick === "exec") { guessEmu(r.path); emuCopyPlan(); }
   if (b.dataset.pick === "exe" || b.dataset.pick === "dir") copyPlan();
 }));

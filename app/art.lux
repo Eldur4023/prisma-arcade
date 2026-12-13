@@ -281,7 +281,10 @@ fn Json from_libretro(Json g):
         return got
     string file = os.path_basename(str(g["exe"]))
     List<string> parts = file.split(".")
-    string name = len(parts) > 1 ? parts.slice(0, len(parts) - 1).join(".") : file
+    # El nombre No-Intro/Redump del catálogo (así se llaman las miniaturas); si no, el del fichero.
+    string name = await catalog_name(str(g["gid"]), true)
+    if name == "":
+        name = len(parts) > 1 ? parts.slice(0, len(parts) - 1).join(".") : file
     # libretro cambia estos caracteres por _ en los nombres de fichero.
     for string c in ["&", "*", "/", ":", "`", "<", ">", "?", "\\", "|", "\""]:
         name = name.replace(c, "_")

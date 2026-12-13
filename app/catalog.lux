@@ -1,0 +1,113 @@
+# catalog.lux — el catálogo: del id universal (gameid.lux) al nombre del juego.
+#
+# Sale de las listas de No-Intro (cartuchos) y Redump (discos) que publica libretro en libretro-database: cada
+# volcado conocido con su serial y su nombre ("Mario Kart DS (USA, Australia) (En,Fr,De,Es,It)"). La lista de un
+# sistema se baja la primera vez que hace falta y queda en la tabla catalog (sistema, código, nombre).
+
+on start:
+    await sqlite.exec("create table if not exists catalog(sys text not null, code text not null, name text not null, primary key(sys, code))")
+    await sqlite.exec("create table if not exists catalog_loaded(sys text primary key, at integer not null)")
+
+fn string catalog_dat(string sys):
+    switch sys:
+        case "nds":
+            return "no-intro/Nintendo - Nintendo DS"
+        case "3ds":
+            return "no-intro/Nintendo - Nintendo 3DS"
+        case "gba":
+            return "no-intro/Nintendo - Game Boy Advance"
+        case "wii":
+            return "redump/Nintendo - Wii"
+        case "gc":
+            return "redump/Nintendo - GameCube"
+        case "ps1":
+            return "redump/Sony - PlayStation"
+        case "ps2":
+            return "redump/Sony - PlayStation 2"
+        case "psp":
+            return "redump/Sony - PlayStation Portable"
+    return ""
+
+# El serial de la lista, en la forma del código del id: CTR-P-BP4J → BP4J, RVL-SP3E-USA-B0 → SP3E,
+# DL-DOL-GW7P-EUR → GW7P; los de PlayStation tal cual (SLUS-20312).
+fn string serial_code(string sys, string serial):
+    string s = serial.split(",")[0].trim()
+    List<string> p = s.split("-")
+    if sys == "3ds":
+        return len(p) >= 3 ? p[len(p) - 1] : ""
+    if sys == "wii" or sys == "gc":
+        for int i in range(0, len(p) - 1):
+            if p[i] == "RVL" or p[i] == "DOL":
+                return p[i + 1]
+        return ""
+    return s
+
+# Sistema y código de un id para buscarlo en el catálogo (Wii/GameCube: los 4 primeros, sin el de la editora).
+fn Json catalog_key(string gid):
+    List<string> p = gid.split("-")
+    if len(p) < 2:
+        return null
+    string sys = p[0]
+    string code = gid.slice(len(sys) + 1)
+    if sys == "wii" or sys == "gc":
+        code = code.slice(0, 4)
+    return { "sys": sys, "code": code }
+
+# Baja y carga la lista de un sistema (una vez). Devuelve si está cargada.
+fn bool catalog_load(string sys):
+    if len(await sqlite.query("select 1 from catalog_loaded where sys = ?", sys)) > 0:
+        return true
+    string dat = catalog_dat(sys)
+    if dat == "":
+        return false
+    os.make_dir("data/catalog")
+    string f = "data/catalog/" + sys + ".dat"
+    string url = "https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/" + dat.replace(" ", "%20") + ".dat"
+    if not await fetch_to(url, f, []):
+        log.warn("catálogo " + sys + ": no se pudo bajar")
+        return false
+    string name = ""
+    string serial = ""
+    List<Json> rows = []
+    for string line in (await os.read_file(f)).split("\n"):
+        string t = line.trim()
+        if t.starts_with("name \""):
+            name = t.slice(6, len(t.split("")) - 1)
+        else if t.starts_with("serial \""):
+            serial = t.slice(8, len(t.split("")) - 1)
+        else if t == ")":
+            string code = serial_code(sys, serial)
+            if name != "" and code != "":
+                rows.add([code, name])
+            name = ""
+            serial = ""
+    # Toda la lista en una sola sentencia (json_each): miles de await seguidos dentro de una transacción
+    # desbordan la pila de Lux (cada uno se encadena al anterior).
+    await sqlite.exec("insert or ignore into catalog(sys, code, name) select ?, json_extract(value, '$[0]'), json_extract(value, '$[1]') from json_each(?)", sys, json.stringify(rows))
+    await sqlite.exec("insert or replace into catalog_loaded(sys, at) values(?,?)", sys, time.now_seconds())
+    os.remove_file(f)
+    log.info("catálogo " + sys + ": " + str(len(rows)) + " juegos")
+    return true
+
+# El nombre del juego de un id según el catálogo ("" si no está). full: con región e idiomas, como lo nombra
+# No-Intro/Redump (así se llaman también las miniaturas de libretro); si no, solo el título.
+fn string catalog_name(string gid, bool full):
+    Json k = catalog_key(gid)
+    if k == null or not await catalog_load(str(k["sys"])):
+        return ""
+    List<Json> rows = await sqlite.query("select name from catalog where sys = ? and code = ?", str(k["sys"]), str(k["code"]))
+    if len(rows) == 0:
+        return ""
+    string name = str(rows[0]["name"])
+    return full ? name : name.split(" (")[0].trim()
+
+# Al elegir el fichero de un juego nuevo: su id y, si el catálogo lo conoce, su nombre.
+get endpoint("/api/identify", string exe_in, string platform):
+    require api_ok() else status(401)
+    string exe = npath(exe_in)
+    require os.is_file(exe) else status(400, "file not found")
+    string gid = await rom_gid(platform, exe)
+    if gid == "":
+        Json g = { "id": 0, "kind": "", "platform": platform, "exe": exe, "gid": "", "lutris_slug": "" }
+        gid = await gog_gid(g)
+    return { "gid": gid, "name": gid != "" ? await catalog_name(gid, false) : "" }

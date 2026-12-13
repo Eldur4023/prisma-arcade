@@ -6,6 +6,9 @@
 #   gba-<código>           Game Boy Advance
 #   wii-<id> / gc-<id>     Wii y GameCube (6 caracteres del disco: RMCP01)
 #   switch-<title id>      Switch (16 cifras hex, del nombre del fichero: los .xci/.nsp van cifrados)
+#   ps1-/ps2-/psp-<serial> PlayStation, PS2 y PSP (SLUS-20312: de SYSTEM.CNF o UMD_DATA.BIN, en .iso, .bin o .cue)
+#   gog-<id>               juegos de GOG (su goggame-<id>.info junto al ejecutable)
+#   sgdb-<id>              lo que solo conoce SteamGridDB (PC antiguo, Valorant, LoL…), si hay clave
 #   unknown-<uuid>         el resto: lo inventa Prisma Arcade y vale en esta biblioteca y en sus discos
 #
 # Las consolas se identifican leyendo la cabecera de la ROM: dos máquinas llegan al mismo id sin preguntar a nadie.
@@ -17,6 +20,26 @@ fn string read_ascii(string path, int offset, int count):
         return ""
     Json r = await os.run("sh", ["-c", "dd if=\"$0\" bs=1 skip=\"$1\" count=\"$2\" 2>/dev/null | tr -cd 'A-Za-z0-9-'", path, str(offset), str(count)])
     return int(r["status"]) == 0 ? str(r["stdout"]) : ""
+
+# Texto imprimible de un trozo del fichero (SYSTEM.CNF).
+fn string read_text(string path, int offset, int count):
+    if is_win():
+        return ""
+    Json r = await os.run("sh", ["-c", "dd if=\"$0\" bs=1 skip=\"$1\" count=\"$2\" 2>/dev/null | tr -cd '[:print:]\\n'", path, str(offset), str(count)])
+    return int(r["status"]) == 0 ? str(r["stdout"]) : ""
+
+fn List<int> read_u8s(string path, int offset, int count):
+    List<int> out = []
+    if is_win():
+        return out
+    Json r = await os.run("od", ["-An", "-v", "-tu1", "-j", str(offset), "-N", str(count), path])
+    for string w in str(r["stdout"]).replace("\n", " ").split(" "):
+        if w != "":
+            out.add(int(w))
+    return out
+
+fn int le32(List<int> b, int i):
+    return len(b) < i + 4 ? 0 : b[i] + b[i + 1] * 256 + b[i + 2] * 65536 + b[i + 3] * 16777216
 
 fn int read_u32(string path, int offset):
     if is_win():
@@ -40,6 +63,63 @@ fn string switch_tid(string name):
             if hex:
                 return s
     return ""
+
+# Disco ISO 9660: sectores de 2048 bytes en una .iso; en una .bin (CD en bruto, 2352 por sector) los datos van
+# 24 bytes dentro (modo 2) o 16 (modo 1). Se reconoce por el "CD001" del sector 16. null si no es un disco.
+fn Json iso_layout(string path):
+    if await read_ascii(path, 16 * 2048 + 1, 5) == "CD001":
+        return { "size": 2048, "skip": 0 }
+    for int skip in [24, 16]:
+        if await read_ascii(path, 16 * 2352 + skip + 1, 5) == "CD001":
+            return { "size": 2352, "skip": skip }
+    return null
+
+fn int sector_at(Json lay, int lba):
+    return lba * int(lay["size"]) + int(lay["skip"])
+
+# Dónde empieza un fichero de la raíz del disco (por su nombre sin puntos: "SYSTEMCNF"); -1 si no está.
+fn int iso_root_file(string path, Json lay, string want):
+    List<int> root = await read_u8s(path, sector_at(lay, 16) + 156, 34)
+    int lba = le32(root, 2)
+    int size = le32(root, 10)
+    int sectors = size / 2048 + 1
+    for int s in range(0, sectors > 4 ? 4 : sectors):
+        int base = sector_at(lay, lba + s)
+        List<int> b = await read_u8s(path, base, 2048)
+        int i = 0
+        while i + 33 < len(b) and b[i] > 0:
+            string name = await read_ascii(path, base + i + 33, b[i + 32])
+            if name.upper().starts_with(want):
+                return sector_at(lay, le32(b, i + 2))
+            i = i + b[i]
+    return -1
+
+# El serial de un disco de PlayStation/PS2 (SYSTEM.CNF: "BOOT2 = cdrom0:\SLUS_203.12;1") o de PSP (UMD_DATA.BIN).
+fn string ps_serial(string platform, string exe):
+    string path = exe
+    # Un .cue: el primer .bin que nombra.
+    if os.path_ext(exe).lower() == ".cue":
+        for string line in (await os.read_file(exe)).split("\n"):
+            List<string> q = line.split("\"")
+            if line.trim().upper().starts_with("FILE") and len(q) >= 3:
+                path = os.path_dirname(exe) + "/" + q[1]
+                break
+    Json lay = await iso_layout(path)
+    if lay == null:
+        return ""
+    if platform == "PSP":
+        int at = await iso_root_file(path, lay, "UMDDATABIN")
+        string s = at < 0 ? "" : await read_ascii(path, at, 10)
+        return len(s) == 10 ? s : ""
+    int at = await iso_root_file(path, lay, "SYSTEMCNF")
+    if at < 0:
+        return ""
+    string cnf = await read_text(path, at, 256)
+    List<string> parts = cnf.split("\\")
+    if len(parts) < 2:
+        parts = cnf.split(":")
+    string s = parts[len(parts) - 1].split(";")[0].trim().upper().replace("_", "-").replace(".", "")
+    return len(s) >= 9 and len(s) <= 12 and s.contains("-") ? s : ""
 
 # El id de una ROM por su cabecera; "" si no se sabe leer.
 fn string rom_gid(string platform, string exe):
@@ -79,6 +159,24 @@ fn string rom_gid(string platform, string exe):
     if platform == "Nintendo Switch":
         string tid = switch_tid(os.path_basename(exe))
         return tid != "" ? "switch-" + tid : ""
+    if platform == "PlayStation" or platform == "PlayStation 2" or platform == "PSP":
+        string serial = await ps_serial(platform, exe)
+        string sys = platform == "PSP" ? "psp-" : platform == "PlayStation 2" ? "ps2-" : "ps1-"
+        return serial != "" ? sys + serial : ""
+    return ""
+
+# Un juego de GOG deja goggame-<id>.info junto al ejecutable (o una carpeta más arriba).
+fn string gog_gid(Json g):
+    string dir = os.path_dirname(str(g["exe"]))
+    for string d in [dir, os.path_dirname(dir)]:
+        for string f in os.glob(d + "/goggame-*.info"):
+            string id = os.path_basename(f).replace("goggame-", "").replace(".info", "")
+            bool num = id != ""
+            for string c in id.split(""):
+                if not "0123456789".contains(c):
+                    num = false
+            if num:
+                return "gog-" + id
     return ""
 
 # El id del juego: se calcula una vez y se guarda.
@@ -90,8 +188,13 @@ fn string game_gid(Json g):
     if str(g["kind"]) == "rom":
         gid = await rom_gid(str(g["platform"]), str(g["exe"]))
     else:
-        string appid = await steam_appid(g)
-        gid = appid != "" ? "steam-" + appid : ""
+        gid = await gog_gid(g)
+        if gid == "":
+            string appid = await steam_appid(g)
+            gid = appid != "" ? "steam-" + appid : ""
+    if gid == "":
+        int sg = await sgdb_id(g)
+        gid = sg > 0 ? "sgdb-" + str(sg) : ""
     if gid == "":
         gid = "unknown-" + hash.uuid()
     await sqlite.exec("update games set gid = ? where id = ?", gid, int(g["id"]))
@@ -100,14 +203,14 @@ fn string game_gid(Json g):
 
 # Un juego de Switch sin title id en el nombre: el emulador (Eden, yuzu, Citron…) lo escribe en su log al arrancarlo
 # ("Booting game: 010051F0207B2000 | …"). Se mira al cerrar el juego. Un disco con el unknown- de antes se sigue
-# reconociendo por su id de SteamGridDB.
+# reconociendo por su id de SteamGridDB. Mejora también un sgdb-: el title id es el id propio de Switch.
 fn void learn_gid(int id):
     List<Json> rows = await sqlite.query("select * from games where id = ?", id)
     if len(rows) == 0:
         return
     Json g = rows[0]
     string have = str(g["gid"])
-    if str(g["platform"]) != "Nintendo Switch" or (have != "" and not have.starts_with("unknown-")):
+    if str(g["platform"]) != "Nintendo Switch" or (have != "" and not have.starts_with("unknown-") and not have.starts_with("sgdb-")):
         return
     Json e = await game_emulator(g)
     if e == null:

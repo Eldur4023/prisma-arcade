@@ -48,8 +48,12 @@ first if missing) into the game's folder; burn that folder's contents.
 Every game gets a universal id, `<source>-<that source's own id>`, the same on every machine:
 `steam-<appid>` for PC games on Steam; `nds-`, `3ds-`, `gba-` + the 4-letter game code and `wii-`, `gc-` + the 6-character
 disc id, read from the ROM's header (`.nds`, `.3ds`/`.cci`, `.gba`, `.iso`/`.gcm`/`.wbfs`/`.rvz`/`.ciso`);
-`switch-<title id>` from the file name or, after the first launch, from the emulator's log; `unknown-<uuid>` otherwise.
-Covers for DS, 3DS, Wii and GameCube come from GameTDB by that code. A disc is recognized by its id, or by its
+`ps1-`, `ps2-`, `psp-` + the disc's serial (`SYSTEM.CNF` / `UMD_DATA.BIN`, in `.iso`, raw `.bin` or `.cue`);
+`switch-<title id>` from the file name or, after the first launch, from the emulator's log; `gog-<id>` from a GOG
+install's `goggame-<id>.info`; `sgdb-<id>` for what only SteamGridDB knows (old PC games, Valorant…, with a key);
+`unknown-<uuid>` otherwise. A catalog built from the No-Intro and Redump lists in libretro-database (downloaded per
+system the first time it's needed) names a ROM from its code when it's added, and gives libretro-thumbnails its exact
+name. Covers for DS, 3DS, Wii and GameCube come from GameTDB by that code. A disc is recognized by its id, or by its
 SteamGridDB id when it was burned in another library.
 When a Prisma Arcade disc is mounted, a game of your library with that id is launched (its library
 copy: nothing on the disc runs unless you added it); an unknown one opens "Add a game", filled in and with the disc's

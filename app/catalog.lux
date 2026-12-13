@@ -89,11 +89,25 @@ fn bool catalog_load(string sys):
     log.info("catálogo " + sys + ": " + str(len(rows)) + " juegos")
     return true
 
-# El nombre del juego de un id según el catálogo ("" si no está). full: con región e idiomas, como lo nombra
+# El nombre del juego de un id según el catálogo (las listas; para steam-, gog- y sgdb-, sus tiendas) ("" si no está). full: con región e idiomas, como lo nombra
 # No-Intro/Redump (así se llaman también las miniaturas de libretro); si no, solo el título.
 fn string catalog_name(string gid, bool full):
     Json k = catalog_key(gid)
-    if k == null or not await catalog_load(str(k["sys"])):
+    if k == null:
+        return ""
+    # Steam, GOG y SteamGridDB tienen su propio catálogo en línea.
+    string code = str(k["code"])
+    if str(k["sys"]) == "steam":
+        Json r = await fetch_json("https://store.steampowered.com/api/appdetails?filters=basic&appids=" + encoding.url_encode(code), [])
+        return r != null and r[code] != null and r[code]["data"] != null ? str(r[code]["data"]["name"]) : ""
+    if str(k["sys"]) == "gog":
+        Json r = await fetch_json("https://api.gog.com/products/" + encoding.url_encode(code), [])
+        return r != null and r["title"] != null ? str(r["title"]) : ""
+    if str(k["sys"]) == "sgdb":
+        string key = await setting("sgdb_key")
+        Json r = key == "" ? null : await fetch_json("https://www.steamgriddb.com/api/v2/games/id/" + encoding.url_encode(code), ["Authorization: Bearer " + key])
+        return r != null and r["data"] != null ? str(r["data"]["name"]) : ""
+    if not await catalog_load(str(k["sys"])):
         return ""
     List<Json> rows = await sqlite.query("select name from catalog where sys = ? and code = ?", str(k["sys"]), str(k["code"]))
     if len(rows) == 0:
@@ -110,4 +124,6 @@ get endpoint("/api/identify", string exe_in, string platform):
     if gid == "":
         Json g = { "id": 0, "kind": "", "platform": platform, "exe": exe, "gid": "", "lutris_slug": "" }
         gid = await gog_gid(g)
+    if gid == "":
+        gid = await steam_file_gid(exe)
     return { "gid": gid, "name": gid != "" ? await catalog_name(gid, false) : "" }

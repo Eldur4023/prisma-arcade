@@ -4,4 +4,5 @@ Mail-only files (kept on refresh, NOT in Lux):
   src/lux_script/modules/window.cpp
   include/lux_script/window_config.hpp
   include/lux_script/window_control.hpp
+Backported from Lux 0e2937f (drop on the next refresh): include/lux/task.hpp starts awaited tasks by symmetric transfer.
 Local patch (reapply with a 3-way merge on refresh): src/lux_script/modules/base_modules/imap.cpp keeps a pool of curl handles per account.

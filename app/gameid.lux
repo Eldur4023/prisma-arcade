@@ -1,12 +1,13 @@
 # gameid.lux — el id universal de cada juego: "<procedencia>-<id propio de esa procedencia>".
 #
-#   steam-<appid>          juegos de PC que están en Steam
+#   steam-<appid>          juegos de PC que están en Steam (steam_appid.txt junto al ejecutable, o buscando)
 #   nds-<código>           Nintendo DS (4 caracteres de la cabecera: AMCE)
-#   3ds-<código>           Nintendo 3DS (.3ds/.cci/.cxi: el del product code CTR-P-AMKP)
+#   3ds-<código>           Nintendo 3DS (.3ds/.cci/.cxi/.cia sin cifrar: el del product code CTR-P-AMKP)
 #   gba-<código>           Game Boy Advance
 #   wii-<id> / gc-<id>     Wii y GameCube (6 caracteres del disco: RMCP01)
 #   switch-<title id>      Switch (16 cifras hex, del nombre del fichero: los .xci/.nsp van cifrados)
-#   ps1-/ps2-/psp-<serial> PlayStation, PS2 y PSP (SLUS-20312: de SYSTEM.CNF o UMD_DATA.BIN, en .iso, .bin o .cue)
+#   ps1-/ps2-/psp-<serial> PlayStation, PS2 y PSP (SLUS-20312: de SYSTEM.CNF o UMD_DATA.BIN en .iso, .bin o .cue;
+#                          del PARAM.SFO en un .pbp)
 #   gog-<id>               juegos de GOG (su goggame-<id>.info junto al ejecutable)
 #   sgdb-<id>              lo que solo conoce SteamGridDB (PC antiguo, Valorant, LoL…), si hay clave
 #   unknown-<uuid>         el resto: lo inventa Prisma Arcade y vale en esta biblioteca y en sus discos
@@ -14,41 +15,53 @@
 # Las consolas se identifican leyendo la cabecera de la ROM: dos máquinas llegan al mismo id sin preguntar a nadie.
 # Una vez puesto no cambia (los discos lo llevan grabado).
 
-# shortcut: lee con dd/od, así que en Windows las ROMs no se identifican (quedan unknown-); hacerlo si se usa allí.
-fn string read_ascii(string path, int offset, int count):
-    if is_win():
-        return ""
-    Json r = await os.run("sh", ["-c", "dd if=\"$0\" bs=1 skip=\"$1\" count=\"$2\" 2>/dev/null | tr -cd 'A-Za-z0-9-'", path, str(offset), str(count)])
-    return int(r["status"]) == 0 ? str(r["stdout"]) : ""
-
-# Texto imprimible de un trozo del fichero (SYSTEM.CNF).
-fn string read_text(string path, int offset, int count):
-    if is_win():
-        return ""
-    Json r = await os.run("sh", ["-c", "dd if=\"$0\" bs=1 skip=\"$1\" count=\"$2\" 2>/dev/null | tr -cd '[:print:]\\n'", path, str(offset), str(count)])
-    return int(r["status"]) == 0 ? str(r["stdout"]) : ""
-
+# Leer bytes sueltos de un fichero (las ROMs pesan gigas: nunca entero). Lux no lo trae: od en Linux, PowerShell
+# en Windows (más lento, una llamada por lectura). Lo demás se monta encima.
 fn List<int> read_u8s(string path, int offset, int count):
     List<int> out = []
+    Json r = null
     if is_win():
+        r = await powershell("$f=[IO.File]::OpenRead(" + ps_quote(winpath(path)) + ");$null=$f.Seek(" + str(offset) + ",0);$b=New-Object byte[] " + str(count) + ";$n=$f.Read($b,0," + str(count) + ");$f.Close();[string]::Join(' ',$b[0..($n-1)])")
+    else:
+        r = await os.run("od", ["-An", "-v", "-tu1", "-j", str(offset), "-N", str(count), path])
+    if int(r["status"]) != 0:
         return out
-    Json r = await os.run("od", ["-An", "-v", "-tu1", "-j", str(offset), "-N", str(count), path])
-    for string w in str(r["stdout"]).replace("\n", " ").split(" "):
+    for string w in str(r["stdout"]).replace("\r", " ").replace("\n", " ").split(" "):
         if w != "":
             out.add(int(w))
     return out
+
+fn string printable():
+    return " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+# Los caracteres ASCII imprimibles de esos bytes (y los saltos de línea si lines); el resto se salta.
+fn string bytes_text(List<int> b, bool lines):
+    List<string> table = printable().split("")
+    string out = ""
+    for int c in b:
+        if c >= 32 and c <= 126:
+            out = out + table[c - 32]
+        else if lines and c == 10:
+            out = out + "\n"
+    return out
+
+# Solo letras, cifras y guiones: los códigos de juego ("AMCE", "CTR-P-AMKP").
+fn string read_ascii(string path, int offset, int count):
+    string out = ""
+    for string c in bytes_text(await read_u8s(path, offset, count), false).split(""):
+        if "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-".contains(c):
+            out = out + c
+    return out
+
+# Texto de un trozo del fichero (SYSTEM.CNF).
+fn string read_text(string path, int offset, int count):
+    return bytes_text(await read_u8s(path, offset, count), true)
 
 fn int le32(List<int> b, int i):
     return len(b) < i + 4 ? 0 : b[i] + b[i + 1] * 256 + b[i + 2] * 65536 + b[i + 3] * 16777216
 
 fn int read_u32(string path, int offset):
-    if is_win():
-        return 0
-    Json r = await os.run("od", ["-An", "-tu4", "-j", str(offset), "-N4", path])
-    try:
-        return int(str(r["stdout"]).trim())
-    catch e:
-        return 0
+    return le32(await read_u8s(path, offset, 4), 0)
 
 # Un title id de Switch (01 + 14 cifras hex) dentro del nombre del fichero: "Juego [010051F0207B2000].nsp".
 fn string switch_tid(string name):
@@ -82,7 +95,7 @@ fn int iso_root_file(string path, Json lay, string want):
     List<int> root = await read_u8s(path, sector_at(lay, 16) + 156, 34)
     int lba = le32(root, 2)
     int size = le32(root, 10)
-    int sectors = size / 2048 + 1
+    int sectors = (size + 2047) / 2048
     for int s in range(0, sectors > 4 ? 4 : sectors):
         int base = sector_at(lay, lba + s)
         List<int> b = await read_u8s(path, base, 2048)
@@ -121,6 +134,34 @@ fn string ps_serial(string platform, string exe):
     string s = parts[len(parts) - 1].split(";")[0].trim().upper().replace("_", "-").replace(".", "")
     return len(s) >= 9 and len(s) <= 12 and s.contains("-") ? s : ""
 
+# En Lux "/" da decimal; guardarlo en un int lo trunca: hay que hacerlo antes de multiplicar.
+fn int align64(int n):
+    int blocks = (n + 63) / 64
+    return blocks * 64
+
+# El DISC_ID de un EBOOT.PBP (PSP, o PS1 de la PlayStation Store): está en su PARAM.SFO, sin cifrar.
+fn string pbp_serial(string exe):
+    List<int> h = await read_u8s(exe, 0, 12)
+    if len(h) < 12 or h[1] != 80 or h[2] != 66 or h[3] != 80:
+        return ""
+    int sfo = le32(h, 8)
+    List<int> sh = await read_u8s(exe, sfo, 20)
+    if len(sh) < 20 or sh[1] != 80 or sh[2] != 83 or sh[3] != 70:
+        return ""
+    int keys = sfo + le32(sh, 8)
+    int data = sfo + le32(sh, 12)
+    int n = le32(sh, 16)
+    List<int> entries = await read_u8s(exe, sfo + 20, n * 16)
+    for int i in range(0, n):
+        int e = i * 16
+        if e + 16 > len(entries):
+            break
+        if await read_ascii(exe, keys + entries[e] + entries[e + 1] * 256, 8) == "DISCID":
+            string id = await read_ascii(exe, data + le32(entries, e + 12), 9)
+            # "ULES00151" → "ULES-00151", como en las listas de Redump.
+            return len(id) == 9 ? id.slice(0, 4) + "-" + id.slice(4) : ""
+    return ""
+
 # El id de una ROM por su cabecera; "" si no se sabe leer.
 fn string rom_gid(string platform, string exe):
     if not os.is_file(exe):
@@ -133,9 +174,16 @@ fn string rom_gid(string platform, string exe):
     if platform == "Game Boy Advance" and ext == ".gba":
         code = await read_ascii(exe, 172, 4)
         return len(code) == 4 ? "gba-" + code : ""
-    if platform == "Nintendo 3DS" and (ext == ".3ds" or ext == ".cci" or ext == ".cxi"):
+    if platform == "Nintendo 3DS" and (ext == ".3ds" or ext == ".cci" or ext == ".cxi" or ext == ".cia"):
         int ncch = 0
-        if ext != ".cxi":
+        if ext == ".cia":
+            # CIA: cabecera, certificados, ticket y TMD (cada uno alineado a 64) y luego el primer contenido, que es
+            # el NCCH. Si viene cifrado (los de la eShop), su cabecera no se lee y queda sin id.
+            List<int> h = await read_u8s(exe, 0, 24)
+            ncch = align64(le32(h, 0)) + align64(le32(h, 8)) + align64(le32(h, 12)) + align64(le32(h, 16))
+            if await read_ascii(exe, ncch + 256, 4) != "NCCH":
+                return ""
+        else if ext != ".cxi":
             if await read_ascii(exe, 256, 4) != "NCSD":
                 return ""
             ncch = await read_u32(exe, 288) * 512
@@ -160,9 +208,24 @@ fn string rom_gid(string platform, string exe):
         string tid = switch_tid(os.path_basename(exe))
         return tid != "" ? "switch-" + tid : ""
     if platform == "PlayStation" or platform == "PlayStation 2" or platform == "PSP":
-        string serial = await ps_serial(platform, exe)
+        string serial = ext == ".pbp" ? await pbp_serial(exe) : await ps_serial(platform, exe)
         string sys = platform == "PSP" ? "psp-" : platform == "PlayStation 2" ? "ps2-" : "ps1-"
         return serial != "" ? sys + serial : ""
+    return ""
+
+# Muchos juegos de Steam llevan steam_appid.txt junto al ejecutable: el id exacto, sin buscar el nombre.
+fn string steam_file_gid(string exe):
+    string dir = os.path_dirname(exe)
+    for string d in [dir, os.path_dirname(dir)]:
+        string f = d + "/steam_appid.txt"
+        if os.is_file(f) and os.file_size(f) < 64:
+            string id = (await os.read_file(f)).trim()
+            bool num = id != ""
+            for string c in id.split(""):
+                if not "0123456789".contains(c):
+                    num = false
+            if num:
+                return "steam-" + id
     return ""
 
 # Un juego de GOG deja goggame-<id>.info junto al ejecutable (o una carpeta más arriba).
@@ -189,6 +252,8 @@ fn string game_gid(Json g):
         gid = await rom_gid(str(g["platform"]), str(g["exe"]))
     else:
         gid = await gog_gid(g)
+        if gid == "":
+            gid = await steam_file_gid(str(g["exe"]))
         if gid == "":
             string appid = await steam_appid(g)
             gid = appid != "" ? "steam-" + appid : ""

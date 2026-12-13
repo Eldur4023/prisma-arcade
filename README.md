@@ -42,9 +42,15 @@ a ROM or AppImage alone, or the whole folder of an `.exe`/binary/`.cue` (never f
 done, it launches from the copy and the app offers to send the original to the trash (only if the copy is complete).
 
 **Games on disc** (DVD, Blu-ray, USB…): a game's ⚙ menu → "Prepare for disc" writes a `.prisma-arcade/` folder
-(`game.json` with an id, the game's SteamGridDB id, name, platform and executable path, plus its images) into the
-game's folder; burn that folder's contents. Every game gets its SteamGridDB id (by its Steam app id when known, else by
-name), the same in every library, so a disc is recognized on any machine and its images are downloaded by that id.
+(`game.json` with the game's id, its SteamGridDB id, name, platform and executable path, plus its images, looked up
+first if missing) into the game's folder; burn that folder's contents.
+
+Every game gets a universal id, `<source>-<that source's own id>`, the same on every machine:
+`steam-<appid>` for PC games on Steam; `nds-`, `3ds-`, `gba-` + the 4-letter game code and `wii-`, `gc-` + the 6-character
+disc id, read from the ROM's header (`.nds`, `.3ds`/`.cci`, `.gba`, `.iso`/`.gcm`/`.wbfs`/`.rvz`/`.ciso`);
+`switch-<title id>` from the file name or, after the first launch, from the emulator's log; `unknown-<uuid>` otherwise.
+Covers for DS, 3DS, Wii and GameCube come from GameTDB by that code. A disc is recognized by its id, or by its
+SteamGridDB id when it was burned in another library.
 When a Prisma Arcade disc is mounted, a game of your library with that id is launched (its library
 copy: nothing on the disc runs unless you added it); an unknown one opens "Add a game", filled in and with the disc's
 images. With Prisma Arcade closed, a systemd user unit (`prisma-arcade-disc.path`, set up by `deploy/install.sh`) opens it

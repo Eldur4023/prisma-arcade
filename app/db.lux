@@ -74,11 +74,16 @@ on start:
         await sqlite.exec("alter table emulators add column copy_handle integer not null default 0")
     catch e:
         log.info("columnas de copia de emuladores ya presentes")
-    # El id que lleva el disco del juego (disc.lux): al meterlo, se reconoce el juego.
+    # Si el juego se añadió desde un disco (disc.lux), el id de ese disco.
     try:
         await sqlite.exec("alter table games add column disc_id text not null default ''")
     catch e:
         log.info("columna disc_id ya presente")
+    # El id universal del juego (gameid.lux): steam-72850, nds-AMCE… '' sin calcular.
+    try:
+        await sqlite.exec("alter table games add column gid text not null default ''")
+    catch e:
+        log.info("columna gid ya presente")
     # El id del juego en SteamGridDB (art.lux): el mismo en todas las bibliotecas. 0 sin buscar, -1 no encontrado.
     try:
         await sqlite.exec("alter table games add column sgdb_id integer not null default 0")

@@ -1,0 +1,180 @@
+# gameid.lux — el id universal de cada juego: "<procedencia>-<id propio de esa procedencia>".
+#
+#   steam-<appid>          juegos de PC que están en Steam
+#   nds-<código>           Nintendo DS (4 caracteres de la cabecera: AMCE)
+#   3ds-<código>           Nintendo 3DS (.3ds/.cci/.cxi: el del product code CTR-P-AMKP)
+#   gba-<código>           Game Boy Advance
+#   wii-<id> / gc-<id>     Wii y GameCube (6 caracteres del disco: RMCP01)
+#   switch-<title id>      Switch (16 cifras hex, del nombre del fichero: los .xci/.nsp van cifrados)
+#   unknown-<uuid>         el resto: lo inventa Prisma Arcade y vale en esta biblioteca y en sus discos
+#
+# Las consolas se identifican leyendo la cabecera de la ROM: dos máquinas llegan al mismo id sin preguntar a nadie.
+# Una vez puesto no cambia (los discos lo llevan grabado).
+
+# shortcut: lee con dd/od, así que en Windows las ROMs no se identifican (quedan unknown-); hacerlo si se usa allí.
+fn string read_ascii(string path, int offset, int count):
+    if is_win():
+        return ""
+    Json r = await os.run("sh", ["-c", "dd if=\"$0\" bs=1 skip=\"$1\" count=\"$2\" 2>/dev/null | tr -cd 'A-Za-z0-9-'", path, str(offset), str(count)])
+    return int(r["status"]) == 0 ? str(r["stdout"]) : ""
+
+fn int read_u32(string path, int offset):
+    if is_win():
+        return 0
+    Json r = await os.run("od", ["-An", "-tu4", "-j", str(offset), "-N4", path])
+    try:
+        return int(str(r["stdout"]).trim())
+    catch e:
+        return 0
+
+# Un title id de Switch (01 + 14 cifras hex) dentro del nombre del fichero: "Juego [010051F0207B2000].nsp".
+fn string switch_tid(string name):
+    List<string> cs = name.upper().split("")
+    for int i in range(0, len(cs) - 15):
+        string s = cs.slice(i, i + 16).join("")
+        if s.starts_with("01"):
+            bool hex = true
+            for string c in s.split(""):
+                if not "0123456789ABCDEF".contains(c):
+                    hex = false
+            if hex:
+                return s
+    return ""
+
+# El id de una ROM por su cabecera; "" si no se sabe leer.
+fn string rom_gid(string platform, string exe):
+    if not os.is_file(exe):
+        return ""
+    string ext = os.path_ext(exe).lower()
+    string code = ""
+    if platform == "Nintendo DS" and (ext == ".nds" or ext == ".dsi"):
+        code = await read_ascii(exe, 12, 4)
+        return len(code) == 4 ? "nds-" + code : ""
+    if platform == "Game Boy Advance" and ext == ".gba":
+        code = await read_ascii(exe, 172, 4)
+        return len(code) == 4 ? "gba-" + code : ""
+    if platform == "Nintendo 3DS" and (ext == ".3ds" or ext == ".cci" or ext == ".cxi"):
+        int ncch = 0
+        if ext != ".cxi":
+            if await read_ascii(exe, 256, 4) != "NCSD":
+                return ""
+            ncch = await read_u32(exe, 288) * 512
+        string pc = await read_ascii(exe, ncch + 336, 16)
+        return pc.starts_with("CTR-") and len(pc) >= 10 ? "3ds-" + pc.slice(len(pc) - 4) : ""
+    if platform == "Wii" or platform == "GameCube":
+        int at = -1
+        if ext == ".iso" or ext == ".gcm":
+            at = 0
+        else if ext == ".wbfs":
+            at = 512
+        else if ext == ".ciso":
+            at = 32768
+        else if ext == ".rvz" or ext == ".wia":
+            # Cabecera WIA/RVZ: tras sus 0x48 bytes y 16 más del segundo bloque va una copia de la del disco.
+            at = await read_ascii(exe, 0, 3) == "RVZ" or await read_ascii(exe, 0, 3) == "WIA" ? 88 : -1
+        if at < 0:
+            return ""
+        code = await read_ascii(exe, at, 6)
+        return len(code) == 6 ? (platform == "Wii" ? "wii-" : "gc-") + code : ""
+    if platform == "Nintendo Switch":
+        string tid = switch_tid(os.path_basename(exe))
+        return tid != "" ? "switch-" + tid : ""
+    return ""
+
+# El id del juego: se calcula una vez y se guarda.
+fn string game_gid(Json g):
+    string have = str(g["gid"])
+    if have != "":
+        return have
+    string gid = ""
+    if str(g["kind"]) == "rom":
+        gid = await rom_gid(str(g["platform"]), str(g["exe"]))
+    else:
+        string appid = await steam_appid(g)
+        gid = appid != "" ? "steam-" + appid : ""
+    if gid == "":
+        gid = "unknown-" + hash.uuid()
+    await sqlite.exec("update games set gid = ? where id = ?", gid, int(g["id"]))
+    g["gid"] = gid
+    return gid
+
+# Un juego de Switch sin title id en el nombre: el emulador (Eden, yuzu, Citron…) lo escribe en su log al arrancarlo
+# ("Booting game: 010051F0207B2000 | …"). Se mira al cerrar el juego. Un disco con el unknown- de antes se sigue
+# reconociendo por su id de SteamGridDB.
+fn void learn_gid(int id):
+    List<Json> rows = await sqlite.query("select * from games where id = ?", id)
+    if len(rows) == 0:
+        return
+    Json g = rows[0]
+    string have = str(g["gid"])
+    if str(g["platform"]) != "Nintendo Switch" or (have != "" and not have.starts_with("unknown-")):
+        return
+    Json e = await game_emulator(g)
+    if e == null:
+        return
+    # <emulador>/data/<eden|yuzu|citron…>/log/*.txt (os.glob solo admite comodines en el último tramo).
+    string data = await emu_home(e) + "/data"
+    List<string> logs = []
+    Json subs = os.list_dir(data)
+    if subs != null:
+        for Json sub in subs:
+            for string f in os.glob(data + "/" + str(sub) + "/log/*.txt"):
+                logs.add(f)
+    for string f in logs:
+        string text = await os.read_file(f)
+        List<string> parts = text.split("Booting game: ")
+        if len(parts) > 1:
+            string tid = switch_tid(parts[len(parts) - 1].slice(0, 16))
+            if tid != "":
+                await sqlite.exec("update games set gid = ? where id = ?", "switch-" + tid, id)
+                return
+
+# Un id válido (el de un disco viene de fuera): procedencia en minúsculas, un guion y el resto.
+fn bool valid_gid(string id):
+    List<string> parts = id.split("-")
+    if len(parts) < 2 or len(id) > 80 or parts[0] == "" or len(parts[0]) > 10:
+        return false
+    for string c in parts[0].split(""):
+        if not "abcdefghijklmnopqrstuvwxyz0123456789".contains(c):
+            return false
+    string rest = id.slice(len(parts[0]) + 1)
+    if rest == "":
+        return false
+    for string c in rest.split(""):
+        if not "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-".contains(c):
+            return false
+    return true
+
+# Portada de GameTDB por código (DS, 3DS, Wii, GameCube): exacta, sin buscar por nombre.
+fn Json from_gametdb(Json g, List<string> need):
+    Json got = {}
+    string gid = str(g["gid"])
+    if not need.contains("cover"):
+        return got
+    string sys = ""
+    string kind = ""
+    string ext = ""
+    if gid.starts_with("nds-"):
+        sys = "ds"
+        kind = "coverHQ"
+        ext = ".jpg"
+    else if gid.starts_with("3ds-"):
+        sys = "3ds"
+        kind = "coverHQ"
+        ext = ".jpg"
+    else if gid.starts_with("wii-") or gid.starts_with("gc-"):
+        sys = "wii"
+        kind = "cover"
+        ext = ".png"
+    else:
+        return got
+    string code = gid.slice(len(gid.split("-")[0]) + 1)
+    # La 4.ª letra del código es la región.
+    string reg = len(code) >= 4 ? code.slice(3, 4) : ""
+    List<string> langs = reg == "E" ? ["US", "EN"] : reg == "J" ? ["JA", "EN", "US"] : ["EN", "ES", "US", "FR", "DE"]
+    for string l in langs:
+        string dest = "data/art/" + str(g["id"]) + "-cover" + ext
+        if await fetch_to("https://art.gametdb.com/" + sys + "/" + kind + "/" + l + "/" + code + ext, dest, []):
+            got["cover"] = dest
+            return got
+    return got

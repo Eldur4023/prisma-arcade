@@ -1,7 +1,7 @@
 # disc.lux — juegos en disco (DVD, Blu-ray, USB…): al meter uno preparado para Prisma Arcade, se reconoce.
 #
 # Un disco de Prisma Arcade lleva en su raíz la carpeta .prisma-arcade/ con game.json y sus imágenes:
-#   { "format": 1, "id": "<uuid>", "sgdb": <id de SteamGridDB o 0>, "name": "…", "platform": "…", "exe": "<ruta dentro del disco>", "args": "…" }
+#   { "format": 1, "id": "<id universal: steam-72850, nds-AMCE… (gameid.lux)>", "sgdb": <id de SteamGridDB o 0>, "name": "…", "platform": "…", "exe": "<ruta dentro del disco>", "args": "…" }
 #   cover.*, hero.*, logo.* (opcionales)
 # Cada pocos segundos se miran los discos montados (/media/<usuario>/*, /run/media/<usuario>/*; en Windows D:…Z:).
 # Uno nuevo deja un aviso en `disc_pending` y la página lo recoge (/api/disc/pending):
@@ -60,12 +60,9 @@ fn Json read_disc(string root):
     string name = jstr(m, "name").trim()
     string platform = jstr(m, "platform")
     string rel = jstr(m, "exe")
-    if len(id) < 8 or len(id) > 64 or name == "" or len(name) > 200 or platform == "" or not safe_rel(rel):
+    if not valid_gid(id) or name == "" or len(name) > 200 or platform == "" or not safe_rel(rel):
         log.warn("disco " + root + ": game.json incompleto")
         return null
-    for string c in id.lower().split(""):
-        if not "abcdefghijklmnopqrstuvwxyz0123456789-".contains(c):
-            return null
     string exe = root + "/" + npath(rel)
     if not os.path_exists(exe):
         log.warn("disco " + root + ": no está " + rel)
@@ -97,7 +94,7 @@ every "3s":
             continue
         # Por su id, o por el de SteamGridDB: un disco grabado en otra biblioteca también se reconoce.
         int sg = int(d["sgdb"])
-        List<Json> rows = await sqlite.query("select id from games where hidden = 0 and (disc_id = ? or (? > 0 and sgdb_id = ?)) order by disc_id = ? desc", str(d["id"]), sg, sg, str(d["id"]))
+        List<Json> rows = await sqlite.query("select id from games where hidden = 0 and (gid = ? or (? > 0 and sgdb_id = ?)) order by gid = ? desc", str(d["id"]), sg, sg, str(d["id"]))
         Json pending = len(rows) > 0 ? { "game_id": int(rows[0]["id"]) } : { "disc": d }
         log.info("disco " + root + ": " + str(d["name"]))
         state.set("disc_pending", json.stringify(pending))
@@ -117,7 +114,7 @@ fn void adopt_disc(int id, string root):
     Json d = await read_disc(npath(root))
     if d == null:
         return
-    await sqlite.exec("update games set disc_id = ?, sgdb_id = case when ? > 0 then ? else sgdb_id end where id = ?", str(d["id"]), int(d["sgdb"]), int(d["sgdb"]), id)
+    await sqlite.exec("update games set gid = ?, disc_id = ?, sgdb_id = case when ? > 0 then ? else sgdb_id end where id = ?", str(d["id"]), str(d["id"]), int(d["sgdb"]), int(d["sgdb"]), id)
     for string kind in ["cover", "hero", "logo"]:
         if d["art"][kind] != null:
             string src = str(d["art"][kind])
@@ -142,14 +139,14 @@ post endpoint("/api/games/:id/disc-prepare", int id):
     string root = dest != "" and exe.starts_with(dest + "/") ? dest : os.path_dirname(exe)
     string lib = await games_dir()
     require root.starts_with(lib + "/") or await folder_copy_allowed(root) else status(400, "Its folder is too general to burn whole (" + root + "): copy the game to the library first.")
-    string disc_id = str(g["disc_id"])
-    if disc_id == "":
-        disc_id = hash.uuid()
-        await sqlite.exec("update games set disc_id = ? where id = ?", disc_id, id)
+    string gid = await game_gid(g)
+    # Lo que falte de imágenes se busca ahora: el disco las lleva y no dependerá de Internet.
+    await find_art(g)
+    g = (await sqlite.query("select * from games where id = ?", id))[0]
     string dir = disc_dir(root)
     os.make_dir(dir)
     int sg = await sgdb_id(g)
-    Json m = { "format": 1, "id": disc_id, "sgdb": sg > 0 ? sg : 0, "name": str(g["name"]), "platform": str(g["platform"]),
+    Json m = { "format": 1, "id": gid, "sgdb": sg > 0 ? sg : 0, "name": str(g["name"]), "platform": str(g["platform"]),
                "exe": exe.slice(len(root.split("")) + 1), "args": str(g["args"]) }
     await os.write_file(dir + "/game.json", json.stringify(m))
     for string kind in ["cover", "hero", "logo"]:

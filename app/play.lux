@@ -191,6 +191,7 @@ every "1s":
             await sqlite.exec("update games set playtime = playtime + ?, lastplayed = ? where id = ?", hours, time.now_seconds(), int(r["game_id"]))
             await sqlite.exec("delete from running where game_id = ?", int(r["game_id"]))
             state.incr("run_rev")
+            await learn_gid(int(r["game_id"]))
 
 # Avisos en tiempo real: un evento "run" cada vez que un juego arranca o termina (la página recarga entonces),
 # y "disc" al meter un disco de Prisma Arcade (disc.lux).

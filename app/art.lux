@@ -1,6 +1,7 @@
 # art.lux — carátulas (2:3), cabeceras y logos de Internet.
 #
 # Fuentes, en este orden, para lo que aún falte:
+#   0. GameTDB (sin clave; DS, 3DS, Wii, GameCube): la portada por el código del juego (gameid.lux).
 #   1. SteamGridDB (si hay clave en Ajustes): cubre PC y consolas, Switch incluida.
 #   2. Steam (sin clave): busca el nombre en la tienda y baja library_600x900, library_hero y logo.
 #   3. eShop europea de Nintendo (sin clave; Switch, 3DS y Wii U): carátula cuadrada y cabecera, sin logo.
@@ -45,6 +46,19 @@ fn int distance(string a, string b):
         prev = cur
     return prev[len(y)]
 
+# El número de entrega al final del nombre ("IV", "2"), o "" si no lleva.
+fn string sequel(string name):
+    List<string> words = name.lower().replace(":", " ").trim().split(" ")
+    string w = words[len(words) - 1]
+    bool num = w != ""
+    bool roman = w != ""
+    for string c in w.split(""):
+        if not "0123456789".contains(c):
+            num = false
+        if not "ivxl".contains(c):
+            roman = false
+    return num or roman ? w : ""
+
 # Mismo juego si coinciden los nombres o el subtítulo: "Skyrim" vale por "The Elder Scrolls V: Skyrim Special Edition",
 # pero "Vortex" no vale por "Star Vortex" ni "Battle.Net" por "Mega Man Battle Network".
 fn bool same_game(string want, string got):
@@ -54,8 +68,9 @@ fn bool same_game(string want, string got):
     string b = core_name(got)
     if b == a:
         return true
-    # Erratas: una letra de diferencia por cada 10 ("Europa Universallis IV" ≈ "Europa Universalis IV").
-    if len(a) >= 8 and distance(a, b) <= len(a) / 10:
+    # Erratas: una letra de diferencia por cada 10 ("Europa Universallis IV" ≈ "Europa Universalis IV"),
+    # pero no entre secuelas ("Europa Universalis IV" ≠ "Europa Universalis V").
+    if len(a) >= 8 and distance(a, b) <= len(a) / 10 and sequel(want) == sequel(got):
         return true
     List<string> parts = got.split(":")
     return len(parts) > 1 and core_name(parts[len(parts) - 1]) == a
@@ -111,6 +126,11 @@ fn Json from_steamgriddb(Json g, List<string> need):
 
 # El id de Steam: el que sabe lutris.net para un juego de Lutris, si no buscando el nombre en la tienda. "" si no hay.
 fn string steam_appid(Json g):
+    string gid = str(g["gid"])
+    if gid.starts_with("steam-"):
+        return gid.slice(6)
+    if gid != "" and not gid.starts_with("unknown-"):
+        return ""
     string appid = ""
     # Un juego de Lutris trae su slug, y lutris.net sabe a qué juego de Steam corresponde: sin adivinar por el nombre.
     if str(g["lutris_slug"]) != "":
@@ -271,6 +291,8 @@ fn Json from_libretro(Json g):
     return got
 
 fn void find_art(Json g):
+    # Con el id universal, la portada de una consola sale exacta (GameTDB) y la de Steam por su appid.
+    await game_gid(g)
     List<string> need = []
     if art_path(g, "cover") == "":
         need.add("cover")
@@ -279,12 +301,14 @@ fn void find_art(Json g):
         need.add("hero")
     if str(g["logo"]) == "" or not os.path_exists(str(g["logo"])):
         need.add("logo")
-    for string source in ["sgdb", "steam", "nintendo", "commons", "libretro"]:
+    for string source in ["gametdb", "sgdb", "steam", "nintendo", "commons", "libretro"]:
         if len(need) == 0:
             break
         Json got = {}
         try:
-            if source == "sgdb":
+            if source == "gametdb":
+                got = await from_gametdb(g, need)
+            else if source == "sgdb":
                 got = await from_steamgriddb(g, need)
             else if source == "steam":
                 got = await from_steam(g, need)
@@ -317,7 +341,9 @@ every "20s":
     List<Json> rows = await sqlite.query("select * from games where art_checked = 0 and hidden = 0 order by id limit 3")
     for Json g in rows:
         await find_art(g)
-    # Los juegos que ya tenían imágenes también necesitan su id (para reconocer sus discos).
+    # Los juegos que ya tenían imágenes también necesitan sus ids (para reconocer sus discos).
+    for Json g in await sqlite.query("select * from games where gid = '' and hidden = 0 order by id limit 3"):
+        await game_gid(g)
     if await setting("sgdb_key") != "":
         for Json g in await sqlite.query("select * from games where sgdb_id = 0 and hidden = 0 order by id limit 3"):
             await sgdb_id(g)

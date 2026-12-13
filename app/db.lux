@@ -74,6 +74,11 @@ on start:
         await sqlite.exec("alter table emulators add column copy_handle integer not null default 0")
     catch e:
         log.info("columnas de copia de emuladores ya presentes")
+    # El id que lleva el disco del juego (disc.lux): al meterlo, se reconoce el juego.
+    try:
+        await sqlite.exec("alter table games add column disc_id text not null default ''")
+    catch e:
+        log.info("columna disc_id ya presente")
     await sqlite.exec("create table if not exists settings(k text primary key, v text not null)")
     await sqlite.exec("create table if not exists running(game_id integer primary key, handle integer not null, started integer not null)")
     # Los procesos de una ejecución anterior ya no tienen asa: su tiempo no se puede medir.

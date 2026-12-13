@@ -82,6 +82,8 @@ post endpoint("/api/games"):
     await sqlite.exec("insert into games(name, platform, kind, exe, args, workdir, prefix, emulator_id) values(?,?,?,?,?,?,?,?)",
         name, platform, kind, exe, form("args", ""), npath(form("workdir", "")), npath(form("prefix", "")), emu > 0 ? emu : null)
     int id = await sqlite.last_id()
+    if form("disc_root", "") != "":
+        await adopt_disc(id, form("disc_root", ""))
     string warn = mode == "none" ? "" : await queue_copy("games", id, name, exe, mode)
     return { "id": id, "warning": warn }
 

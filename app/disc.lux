@@ -1,0 +1,155 @@
+# disc.lux — juegos en disco (DVD, Blu-ray, USB…): al meter uno preparado para Prisma Arcade, se reconoce.
+#
+# Un disco de Prisma Arcade lleva en su raíz la carpeta .prisma-arcade/ con game.json y sus imágenes:
+#   { "format": 1, "id": "<uuid>", "name": "…", "platform": "…", "exe": "<ruta dentro del disco>", "args": "…" }
+#   cover.*, hero.*, logo.* (opcionales)
+# Cada pocos segundos se miran los discos montados (/media/<usuario>/*, /run/media/<usuario>/*; en Windows D:…Z:).
+# Uno nuevo deja un aviso en `disc_pending` y la página lo recoge (/api/disc/pending):
+#   - si un juego de la biblioteca tiene ese id, lo lanza: lo que se ejecuta es lo que ya está en la biblioteca;
+#   - si no, abre «Añadir un juego» relleno con lo del disco. Nada del disco se ejecuta sin añadirlo antes.
+# Con la ventana cerrada, la unidad prisma-arcade-disc.path de systemd (deploy/install.sh) abre Prisma Arcade al
+# montarse un disco con esa carpeta.
+
+fn string disc_dir(string root):
+    return root + "/.prisma-arcade"
+
+# Las carpetas donde el sistema monta los discos.
+fn List<string> disc_roots():
+    List<string> out = []
+    if is_win():
+        for string l in "DEFGHIJKLMNOPQRSTUVWXYZ".split(""):
+            if os.is_dir(l + ":/"):
+                out.add(l + ":")
+        return out
+    string user = os.getenv("USER", "")
+    if user == "":
+        return out
+    for string base in ["/media/" + user, "/run/media/" + user]:
+        Json names = os.list_dir(base)
+        if names != null:
+            for Json n in names:
+                if os.is_dir(base + "/" + str(n)):
+                    out.add(base + "/" + str(n))
+    return out
+
+# La ruta relativa de un fichero dentro del disco, solo si se queda dentro (sin .., sin ruta absoluta).
+fn bool safe_rel(string rel):
+    string r = npath(rel)
+    if r == "" or r.starts_with("/") or r.contains(":") or r.contains("\\"):
+        return false
+    for string part in r.split("/"):
+        if part == ".." or part == "":
+            return false
+    return true
+
+fn string jstr(Json m, string k):
+    return m == null or m[k] == null ? "" : str(m[k])
+
+# Lee y valida game.json de un disco; null si no es un disco de Prisma Arcade o está mal.
+fn Json read_disc(string root):
+    string f = disc_dir(root) + "/game.json"
+    if not os.is_file(f) or os.file_size(f) > 65536:
+        return null
+    Json m = null
+    try:
+        m = json.parse(await os.read_file(f))
+    catch e:
+        log.warn("disco " + root + ": game.json no es JSON")
+        return null
+    string id = jstr(m, "id")
+    string name = jstr(m, "name").trim()
+    string platform = jstr(m, "platform")
+    string rel = jstr(m, "exe")
+    if len(id) < 8 or len(id) > 64 or name == "" or len(name) > 200 or platform == "" or not safe_rel(rel):
+        log.warn("disco " + root + ": game.json incompleto")
+        return null
+    for string c in id.lower().split(""):
+        if not "abcdefghijklmnopqrstuvwxyz0123456789-".contains(c):
+            return null
+    string exe = root + "/" + npath(rel)
+    if not os.path_exists(exe):
+        log.warn("disco " + root + ": no está " + rel)
+        return null
+    Json art = {}
+    for string kind in ["cover", "hero", "logo"]:
+        for string ext in [".jpg", ".png", ".webp"]:
+            string p = disc_dir(root) + "/" + kind + ext
+            if os.is_file(p) and os.file_size(p) < 20000000:
+                art[kind] = p
+    return { "root": root, "id": id, "name": name, "platform": platform, "exe": exe, "args": jstr(m, "args"), "art": art }
+
+# Los discos que ya estaban la vuelta anterior no vuelven a avisar; al sacarlos se olvidan.
+every "3s":
+    List<string> seen = json.parse(str(state.get("discs_seen", "[]")))
+    List<string> now = []
+    for string root in disc_roots():
+        Json d = await read_disc(root)
+        if d == null:
+            continue
+        string key = root + "|" + str(d["id"])
+        now.add(key)
+        if seen.contains(key):
+            continue
+        List<Json> rows = await sqlite.query("select id from games where disc_id = ? and hidden = 0", str(d["id"]))
+        Json pending = len(rows) > 0 ? { "game_id": int(rows[0]["id"]) } : { "disc": d }
+        log.info("disco " + root + ": " + str(d["name"]))
+        state.set("disc_pending", json.stringify(pending))
+        state.incr("disc_rev")
+        window.restore()
+    state.set("discs_seen", json.stringify(now))
+
+# Lo recoge la página (una vez): un juego que lanzar o un disco que añadir.
+get endpoint("/api/disc/pending"):
+    require api_ok() else status(401)
+    string p = str(state.get("disc_pending", ""))
+    state.remove("disc_pending")
+    return p == "" ? {} : json.parse(p)
+
+# Al añadir desde un disco (/api/games con disc_root): su id y sus imágenes pasan al juego.
+fn void adopt_disc(int id, string root):
+    Json d = await read_disc(npath(root))
+    if d == null:
+        return
+    await sqlite.exec("update games set disc_id = ? where id = ?", str(d["id"]), id)
+    for string kind in ["cover", "hero", "logo"]:
+        if d["art"][kind] != null:
+            string src = str(d["art"][kind])
+            string dest = "data/art/" + str(id) + "-" + kind + os.path_ext(src).lower()
+            await os.copy_file(src, dest, true)
+            string q = "update games set " + art_column(kind) + " = ? where id = ?"
+            await sqlite.exec(q, dest, id)
+
+fn string art_column(string kind):
+    require ["cover", "hero", "logo"].contains(kind) else abort(500)
+    return kind
+
+# Prepara un juego para grabarlo: escribe .prisma-arcade/ en su carpeta (la de la biblioteca), que es lo que se graba.
+post endpoint("/api/games/:id/disc-prepare", int id):
+    require api_ok() else status(401)
+    List<Json> rows = await sqlite.query("select * from games where id = ?", id)
+    require len(rows) > 0 else status(404)
+    Json g = rows[0]
+    string exe = str(g["exe"])
+    require str(g["kind"]) != "lutris" and os.is_file(exe) else status(400, "This game has no file to put on a disc.")
+    string dest = str(g["copy_dest"])
+    string root = dest != "" and exe.starts_with(dest + "/") ? dest : os.path_dirname(exe)
+    string lib = await games_dir()
+    require root.starts_with(lib + "/") or await folder_copy_allowed(root) else status(400, "Its folder is too general to burn whole (" + root + "): copy the game to the library first.")
+    string disc_id = str(g["disc_id"])
+    if disc_id == "":
+        disc_id = hash.uuid()
+        await sqlite.exec("update games set disc_id = ? where id = ?", disc_id, id)
+    string dir = disc_dir(root)
+    os.make_dir(dir)
+    Json m = { "format": 1, "id": disc_id, "name": str(g["name"]), "platform": str(g["platform"]),
+               "exe": exe.slice(len(root.split("")) + 1), "args": str(g["args"]) }
+    await os.write_file(dir + "/game.json", json.stringify(m))
+    for string kind in ["cover", "hero", "logo"]:
+        string p = await art_path(g, kind)
+        for string ext in [".jpg", ".png", ".webp"]:
+            if os.is_file(dir + "/" + kind + ext):
+                os.remove_file(dir + "/" + kind + ext)
+        if p != "" and os.is_file(p):
+            await os.copy_file(p, dir + "/" + kind + os.path_ext(p).lower(), true)
+    await open_folder(root)
+    return { "dir": root }

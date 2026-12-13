@@ -1,0 +1,9 @@
+# Started by prisma-arcade-disc.path. Prisma Arcade itself then recognizes the disc and launches or offers the game.
+# systemd-run: Prisma Arcade gets its own unit (whatever is left in a finished oneshot unit is killed).
+[Unit]
+Description=Open Prisma Arcade for a Prisma Arcade disc
+
+[Service]
+Type=oneshot
+# The mount folder appears a moment before the disc is mounted in it.
+ExecStart=/bin/sh -c 'sleep 2; pgrep -u "$$(id -u)" -x prisma-arcade >/dev/null && exit 0; for d in /media/"$$USER"/* /run/media/"$$USER"/*; do if [ -f "$$d/.prisma-arcade/game.json" ]; then exec systemd-run --user --collect --quiet %h/.local/bin/prisma-arcade; fi; done; exit 0'

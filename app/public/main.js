@@ -385,6 +385,10 @@ function openMenu(id, x, y) {
     [t("Open folder"), () => api(`/api/games/${id}/folder`, {}).catch(() => toast(t("No folder for this game"), true))],
   ];
   if (g.kind === "lutris") items.push([t("Configure in Lutris"), () => api("/api/lutris/open", {})]);
+  if (g.kind !== "lutris") items.push([t("Prepare for disc"), async () => {
+    const r = await api(`/api/games/${id}/disc-prepare`, {}).catch((e) => (toast(e.message, true), null));
+    if (r) toast(t("Ready: burn the contents of {dir}", { dir: r.dir }));
+  }]);
   if (g.kind === "rom") items.push([t("Configure emulator"), () => api(`/api/games/${id}/emulator`, {}).catch((e) => toast(e.message, true))]);
   items.push(["-"], [g.kind === "lutris" ? t("Hide from library") : t("Remove from library"), async () => {
     const copied = g.kind !== "lutris" && g.copy_dest && g.copy_state !== "copying" && g.copy_state !== "queued";
@@ -741,7 +745,7 @@ translateStatic();
 applyDesign();
 api("/api/games-dir").then((r) => ($("#games-dir").value = r.dir)).catch(() => {});
 api("/api/settings").then((s) => ($("#sgdb-key").value = s.sgdb_key)).catch(() => {});
-load().catch((e) => toast(e.message, true));
+load().then(checkDisc).catch((e) => toast(e.message, true));
 // Tiempo real: /api/live manda un evento cada vez que un juego arranca o termina. Si se corta, se reconecta.
 async function live() {
   try {
@@ -751,12 +755,34 @@ async function live() {
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
-      if (dec.decode(value).includes("event: run")) load().catch(() => {});
+      const chunk = dec.decode(value);
+      if (chunk.includes("event: run")) load().catch(() => {});
+      if (chunk.includes("event: disc")) checkDisc();
     }
   } catch {}
   setTimeout(live, 2000);
 }
 live();
+// Un disco de Prisma Arcade (disc.lux): si su juego está en la biblioteca se lanza; si no, se ofrece añadirlo.
+async function checkDisc() {
+  const r = await api("/api/disc/pending").catch(() => ({}));
+  if (r.game_id) {
+    await load();
+    go({ name: "game", id: r.game_id });
+    play(r.game_id);
+  } else if (r.disc) {
+    const d = r.disc;
+    openGameDialog(null);
+    gf.name.value = d.name;
+    gf.platform.value = d.platform;
+    syncGameForm();
+    gf.exe.value = d.exe;
+    gf.args.value = d.args;
+    gf.disc_root.value = d.root;
+    copyPlan();
+    toast(t("Disc found: {name}", { name: d.name }));
+  }
+}
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load().catch(() => {}); });
 setInterval(() => { if (copies.some((c) => c.copy_state === "queued" || c.copy_state === "copying")) load().catch(() => {}); }, 2000);
 // Las imágenes se bajan en segundo plano (unas pocas cada 20 s): se refresca mientras quede alguna por buscar.

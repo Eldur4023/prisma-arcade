@@ -192,12 +192,14 @@ every "1s":
             await sqlite.exec("delete from running where game_id = ?", int(r["game_id"]))
             state.incr("run_rev")
 
-# Avisos en tiempo real: un evento "run" cada vez que un juego arranca o termina (la página recarga entonces).
+# Avisos en tiempo real: un evento "run" cada vez que un juego arranca o termina (la página recarga entonces),
+# y "disc" al meter un disco de Prisma Arcade (disc.lux).
 # La página lo lee con fetch, que sí puede mandar la cabecera del token (EventSource no).
 sse endpoint("/api/live"):
     if not api_ok():
         return
     int seen = int(state.get("run_rev", 0))
+    int seen_disc = int(state.get("disc_rev", 0))
     int tick = 0
     while sse.open:
         await sleep(250)
@@ -205,6 +207,10 @@ sse endpoint("/api/live"):
         if now != seen:
             seen = now
             sse.send("run", str(now))
+        int disc = int(state.get("disc_rev", 0))
+        if disc != seen_disc:
+            seen_disc = disc
+            sse.send("disc", str(disc))
         tick = tick + 1
         if tick % 60 == 0:
             sse.ping("keepalive")

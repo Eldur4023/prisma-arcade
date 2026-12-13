@@ -1,0 +1,11 @@
+# Watches the folders where discs are mounted. When one changes, prisma-arcade-disc.service checks for a
+# Prisma Arcade disc (a .prisma-arcade/game.json at its root) and opens Prisma Arcade if it isn't open.
+[Unit]
+Description=Watch for Prisma Arcade discs
+
+[Path]
+PathChanged=/media/%u
+PathChanged=/run/media/%u
+
+[Install]
+WantedBy=default.target

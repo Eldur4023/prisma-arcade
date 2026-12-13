@@ -10,9 +10,11 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 BIN_DIR=$HOME/.local/bin
 APPS=$HOME/.local/share/applications
 ICON=$HOME/.local/share/icons/hicolor/256x256/apps/prisma-arcade.png
+UNITS=$HOME/.config/systemd/user
 
 if [ "${1:-}" = "--uninstall" ]; then
-  rm -f "$BIN_DIR/prisma-arcade" "$APPS/prisma-arcade.desktop" "$ICON"
+  systemctl --user disable --now prisma-arcade-disc.path 2>/dev/null || true
+  rm -f "$BIN_DIR/prisma-arcade" "$APPS/prisma-arcade.desktop" "$ICON" "$UNITS/prisma-arcade-disc.path" "$UNITS/prisma-arcade-disc.service"
   update-desktop-database -q "$APPS" 2>/dev/null || true
   echo "Uninstalled. Your library was kept."
   exit 0
@@ -25,6 +27,13 @@ install -Dm 0644 "$HERE/app/icon.png" "$ICON"
 install -Dm 0644 "$HERE/deploy/prisma-arcade.desktop" "$APPS/prisma-arcade.desktop"
 # Absolute path in Exec: the launcher works even if ~/.local/bin is not in the desktop session's PATH.
 sed -i "s|^Exec=prisma-arcade$|Exec=$BIN_DIR/prisma-arcade|" "$APPS/prisma-arcade.desktop"
+# Opens Prisma Arcade when a Prisma Arcade disc is inserted while it's closed (no daemon: systemd watches).
+if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
+  install -Dm 0644 "$HERE/deploy/prisma-arcade-disc.path" "$UNITS/prisma-arcade-disc.path"
+  install -Dm 0644 "$HERE/deploy/prisma-arcade-disc.service" "$UNITS/prisma-arcade-disc.service"
+  systemctl --user daemon-reload
+  systemctl --user enable --now prisma-arcade-disc.path >/dev/null 2>&1 || echo "Couldn't enable disc detection (prisma-arcade-disc.path)." >&2
+fi
 gtk-update-icon-cache -qf "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 update-desktop-database -q "$APPS" 2>/dev/null || true
 echo "Done. Open it from the applications menu (Games → Prisma Arcade) or with: $BIN_DIR/prisma-arcade"

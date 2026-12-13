@@ -137,6 +137,9 @@ fn void copy_finish(string t, Json g, string err):
     int got = await size_of(str(g["copy_dest"]))
     if err == "" and got >= int(g["copy_total"]) and os.path_exists(str(g["copy_exe"])):
         await sqlite.exec(copy_done_sql(t), int(g["id"]))
+        # El original de un juego de disco se queda en el disco: no hay nada que mandar a la papelera.
+        if t == "games":
+            await sqlite.exec("update games set copy_state = '', copy_from = '' where id = ? and disc_id != ''", int(g["id"]))
     else:
         log.warn("copia de " + str(g["copy_from"]) + " fallida: " + err)
         string q = "update " + copy_table(t) + " set copy_state = 'error' where id = ?"

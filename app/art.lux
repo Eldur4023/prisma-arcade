@@ -61,6 +61,33 @@ fn bool same_game(string want, string got):
     return len(parts) > 1 and core_name(parts[len(parts) - 1]) == a
 
 
+# El id de SteamGridDB, el que identifica al juego en todas partes (también en sus discos, disc.lux). Se busca una
+# vez y se guarda: por el id de Steam si se sabe (exacto), si no por el nombre, solo si coincide de verdad.
+# 0 sin clave de SteamGridDB (se reintenta cuando la haya), -1 si no está.
+fn int sgdb_id(Json g):
+    int have = int(g["sgdb_id"])
+    if have != 0:
+        return have
+    string key = await setting("sgdb_key")
+    if key == "":
+        return 0
+    List<string> auth = ["Authorization: Bearer " + key]
+    int found = -1
+    string appid = await steam_appid(g)
+    if appid != "":
+        Json r = await fetch_json("https://www.steamgriddb.com/api/v2/games/steam/" + appid, auth)
+        if r != null and r["data"] != null and r["data"]["id"] != null:
+            found = int(r["data"]["id"])
+    if found < 0:
+        Json s = await fetch_json("https://www.steamgriddb.com/api/v2/search/autocomplete/" + encoding.url_encode(str(g["name"])), auth)
+        if s != null and s["data"] != null:
+            for Json it in s["data"]:
+                if found < 0 and same_game(str(g["name"]), str(it["name"])):
+                    found = int(it["id"])
+    await sqlite.exec("update games set sgdb_id = ? where id = ?", found, int(g["id"]))
+    g["sgdb_id"] = found
+    return found
+
 # Rellena lo que falte de `need` (cover, hero, logo); devuelve {tipo: ruta} con lo conseguido.
 fn Json from_steamgriddb(Json g, List<string> need):
     Json got = {}
@@ -68,10 +95,10 @@ fn Json from_steamgriddb(Json g, List<string> need):
     if key == "":
         return got
     List<string> auth = ["Authorization: Bearer " + key]
-    Json s = await fetch_json("https://www.steamgriddb.com/api/v2/search/autocomplete/" + encoding.url_encode(str(g["name"])), auth)
-    if s == null or s["data"] == null or len(s["data"]) == 0:
+    int id = await sgdb_id(g)
+    if id <= 0:
         return got
-    string gid = str(s["data"][0]["id"])
+    string gid = str(id)
     Json paths = { "cover": "grids/game/" + gid + "?dimensions=600x900,342x482,660x930", "hero": "heroes/game/" + gid, "logo": "logos/game/" + gid }
     for string kind in need:
         Json r = await fetch_json("https://www.steamgriddb.com/api/v2/" + str(paths[kind]), auth)
@@ -82,8 +109,8 @@ fn Json from_steamgriddb(Json g, List<string> need):
                 got[kind] = dest
     return got
 
-fn Json from_steam(Json g, List<string> need):
-    Json got = {}
+# El id de Steam: el que sabe lutris.net para un juego de Lutris, si no buscando el nombre en la tienda. "" si no hay.
+fn string steam_appid(Json g):
     string appid = ""
     # Un juego de Lutris trae su slug, y lutris.net sabe a qué juego de Steam corresponde: sin adivinar por el nombre.
     if str(g["lutris_slug"]) != "":
@@ -95,6 +122,11 @@ fn Json from_steam(Json g, List<string> need):
             log.warn("art lutris.net: " + e.message)
     if appid == "":
         appid = await steam_search(str(g["name"]))
+    return appid
+
+fn Json from_steam(Json g, List<string> need):
+    Json got = {}
+    string appid = await steam_appid(g)
     if appid == "":
         return got
     string base = "https://shared.steamstatic.com/store_item_assets/steam/apps/" + appid + "/"
@@ -285,6 +317,10 @@ every "20s":
     List<Json> rows = await sqlite.query("select * from games where art_checked = 0 and hidden = 0 order by id limit 3")
     for Json g in rows:
         await find_art(g)
+    # Los juegos que ya tenían imágenes también necesitan su id (para reconocer sus discos).
+    if await setting("sgdb_key") != "":
+        for Json g in await sqlite.query("select * from games where sgdb_id = 0 and hidden = 0 order by id limit 3"):
+            await sgdb_id(g)
 
 # Volver a buscar (borra lo bajado antes; lo elegido a mano fuera de data/art se queda).
 post endpoint("/api/games/:id/find-art", int id):
@@ -298,7 +334,9 @@ post endpoint("/api/games/:id/find-art", int id):
             if os.path_exists(p):
                 os.remove_file(p)
             g[kind] = ""
-    await sqlite.exec("update games set cover = ?, hero = ?, logo = ? where id = ?", str(g["cover"]), str(g["hero"]), str(g["logo"]), id)
+    # Si se buscó mal (otro juego), también el id: se vuelve a buscar con el nombre de ahora.
+    g["sgdb_id"] = 0
+    await sqlite.exec("update games set cover = ?, hero = ?, logo = ?, sgdb_id = 0 where id = ?", str(g["cover"]), str(g["hero"]), str(g["logo"]), id)
     await find_art(g)
     return status(204)
 

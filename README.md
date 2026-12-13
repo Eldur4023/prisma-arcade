@@ -42,8 +42,10 @@ a ROM or AppImage alone, or the whole folder of an `.exe`/binary/`.cue` (never f
 done, it launches from the copy and the app offers to send the original to the trash (only if the copy is complete).
 
 **Games on disc** (DVD, Blu-ray, USB…): a game's ⚙ menu → "Prepare for disc" writes a `.prisma-arcade/` folder
-(`game.json` with an id, name, platform and executable path, plus its images) into the game's folder; burn that
-folder's contents. When a Prisma Arcade disc is mounted, a game of your library with that id is launched (its library
+(`game.json` with an id, the game's SteamGridDB id, name, platform and executable path, plus its images) into the
+game's folder; burn that folder's contents. Every game gets its SteamGridDB id (by its Steam app id when known, else by
+name), the same in every library, so a disc is recognized on any machine and its images are downloaded by that id.
+When a Prisma Arcade disc is mounted, a game of your library with that id is launched (its library
 copy: nothing on the disc runs unless you added it); an unknown one opens "Add a game", filled in and with the disc's
 images. With Prisma Arcade closed, a systemd user unit (`prisma-arcade-disc.path`, set up by `deploy/install.sh`) opens it
 when such a disc is mounted. On Windows, drives D: to Z: are checked while the app is open.

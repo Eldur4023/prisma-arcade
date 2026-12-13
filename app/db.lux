@@ -79,6 +79,11 @@ on start:
         await sqlite.exec("alter table games add column disc_id text not null default ''")
     catch e:
         log.info("columna disc_id ya presente")
+    # El id del juego en SteamGridDB (art.lux): el mismo en todas las bibliotecas. 0 sin buscar, -1 no encontrado.
+    try:
+        await sqlite.exec("alter table games add column sgdb_id integer not null default 0")
+    catch e:
+        log.info("columna sgdb_id ya presente")
     await sqlite.exec("create table if not exists settings(k text primary key, v text not null)")
     await sqlite.exec("create table if not exists running(game_id integer primary key, handle integer not null, started integer not null)")
     # Los procesos de una ejecución anterior ya no tienen asa: su tiempo no se puede medir.

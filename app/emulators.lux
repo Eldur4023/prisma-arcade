@@ -72,10 +72,23 @@ post endpoint("/api/emulators/:id/open", int id):
     require api_ok() else status(401)
     List<Json> rows = await sqlite.query("select * from emulators where id = ?", id)
     require len(rows) > 0 else status(404)
-    Json e = rows[0]
+    await open_emulator(rows[0])
+    return status(204)
+
+# El emulador que usa un juego, abierto solo: para configurar sus mandos, gráficos, mods… del menú del juego.
+post endpoint("/api/games/:id/emulator", int id):
+    require api_ok() else status(401)
+    List<Json> rows = await sqlite.query("select * from games where id = ?", id)
+    require len(rows) > 0 and str(rows[0]["kind"]) == "rom" else status(404)
+    Json e = await game_emulator(rows[0])
+    require e != null else status(404, "No emulator for " + str(rows[0]["platform"]) + ". Add one in Emulators.")
+    await open_emulator(e)
+    return status(204)
+
+fn void open_emulator(Json e):
     if is_win():
         proc.start(winpath(str(e["exec"])), [], { "stdout": "null", "stderr": "null" })
-        return status(204)
+        return
     List<string> envs = await emu_env(e)
     List<string> a = ["-f"]
     if str(e["flatpak"]) != "":

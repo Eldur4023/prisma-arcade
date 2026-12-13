@@ -292,7 +292,7 @@ function renderEmus() {
       <div class="meta"><b>${esc(e.name)}</b> <span class="muted">· ${kind}${e.detected ? " · " + t("detected") : ""}${e.copy_dest && e.copy_state !== "queued" && e.copy_state !== "copying" ? " · " + t("copy in the library") : ""}</span>
       <div title="${esc(e.exec)}">${esc(e.exec)} ${esc(JSON.parse(e.args || "[]").join(" "))}</div>
       <div>${plats.map((p) => `<span class="tag">${esc(p)}</span>`).join("") || `<span class="muted">${t("No platforms")}</span>`}</div></div>
-      <button class="btn" data-emu-open="${e.id}">${t("Open")}</button><button class="btn" data-emu-edit="${e.id}">${t("Edit")}</button><button class="btn danger" data-emu-del="${e.id}">${t("Remove")}</button></div>`;
+      <button class="btn" data-emu-open="${e.id}" title="${t("Default settings (controls, graphics…) for all its games")}">${t("Configure emulator")}</button><button class="btn" data-emu-edit="${e.id}">${t("Edit")}</button><button class="btn danger" data-emu-del="${e.id}">${t("Remove")}</button></div>`;
   };
   $("#view-emus").innerHTML = `<div class="page"><h1>${t("Emulators")}</h1>
     <p class="muted">${t("A console game opens with the emulator you choose for it or, if none, with the first one for its platform. Any binary or AppImage works (recognised by its name: Eden, Ryujinx, Dolphin, PCSX2…), or a Flatpak.")}</p>
@@ -385,6 +385,7 @@ function openMenu(id, x, y) {
     [t("Open folder"), () => api(`/api/games/${id}/folder`, {}).catch(() => toast(t("No folder for this game"), true))],
   ];
   if (g.kind === "lutris") items.push([t("Configure in Lutris"), () => api("/api/lutris/open", {})]);
+  if (g.kind === "rom") items.push([t("Configure emulator"), () => api(`/api/games/${id}/emulator`, {}).catch((e) => toast(e.message, true))]);
   items.push(["-"], [g.kind === "lutris" ? t("Hide from library") : t("Remove from library"), async () => {
     const copied = g.kind !== "lutris" && g.copy_dest && g.copy_state !== "copying" && g.copy_state !== "queued";
     const r = await ask({ title: t("Remove “{name}”?", { name: g.name }), ok: t("Remove"), danger: true,

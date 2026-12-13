@@ -4,6 +4,15 @@
 # sincronizar. El resto los arranca Prisma Arcade con proc.start y apunta el asa en `running`; cada segundo se mira
 # qué procesos han terminado y se suma su tiempo. /api/live avisa a la página de cada cambio. La salida de error queda en data/logs/<id>.log.
 
+# Emulador de una ROM: el elegido o el primero que declare esa plataforma; null si no hay.
+fn Json game_emulator(Json g):
+    List<Json> emus = []
+    if g["emulator_id"] != null:
+        emus = await sqlite.query("select * from emulators where id = ?", int(g["emulator_id"]))
+    if len(emus) == 0:
+        emus = await sqlite.query("select * from emulators where ',' || platforms || ',' like ? order by detected, id", "%," + str(g["platform"]) + ",%")
+    return len(emus) == 0 ? null : emus[0]
+
 # Programa y argumentos de un juego que no es de Lutris; {"error": …} si no se puede lanzar.
 fn Json launch_command(Json g):
     string exe = str(g["exe"])
@@ -53,15 +62,9 @@ fn Json launch_command(Json g):
             a.add("wine")
         a.add(exe)
         return { "cmd": "env", "args": a.concat(extra) }
-    # ROM: el emulador elegido o el primero que declare esa plataforma.
-    List<Json> emus = []
-    if g["emulator_id"] != null:
-        emus = await sqlite.query("select * from emulators where id = ?", int(g["emulator_id"]))
-    if len(emus) == 0:
-        emus = await sqlite.query("select * from emulators where ',' || platforms || ',' like ? order by detected, id", "%," + str(g["platform"]) + ",%")
-    if len(emus) == 0:
+    Json e = await game_emulator(g)
+    if e == null:
         return { "error": "No emulator for " + str(g["platform"]) + ". Add one in Emulators." }
-    Json e = emus[0]
     List<string> a = []
     # Pantalla completa (Ajustes, activado por defecto) con la opción que entienda cada emulador.
     Json preset = preset_of(e)

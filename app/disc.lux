@@ -81,16 +81,31 @@ fn Json read_disc(string root):
     return { "root": root, "id": id, "sgdb": sgdb > 0 ? sgdb : 0, "name": name, "platform": platform, "exe": exe, "args": jstr(m, "args"), "art": art }
 
 # Los discos que ya estaban la vuelta anterior no vuelven a avisar; al sacarlos se olvidan.
+# Solo avisa una unidad recién montada: preparar un juego copiándolo a un USB ya montado no lo lanza.
 every "3s":
     List<string> seen = json.parse(str(state.get("discs_seen", "[]")))
+    string prev = str(state.get("disc_mounts", ""))
+    Json mounted = json.parse(prev == "" ? "{}" : prev)
+    Json mounts = {}
+    int t = time.now_seconds()
     List<string> now = []
     for string root in disc_roots():
+        # Cuándo se montó: la primera vez que se ve; al arrancar Prisma Arcade, cuando el sistema creó su carpeta
+        # de montaje (/media/<usuario> cambia entonces), así un disco que abrió Prisma Arcade cuenta como nuevo y
+        # uno que ya llevaba rato no. En Windows no hay esa pista: al arrancar no cuenta como nuevo.
+        int since = t
+        if mounted[root] != null:
+            since = int(mounted[root])
+        elif prev == "":
+            since = is_win() ? t - 3600 : int(os.mtime_ms(os.path_dirname(root)) / 1000)
+        mounts[root] = since
         Json d = await read_disc(root)
         if d == null:
             continue
         string key = root + "|" + str(d["id"])
         now.add(key)
-        if seen.contains(key):
+        # 15 s de margen: un disco tarda en dejarse leer tras montarse, y si Prisma Arcade estaba cerrado, en arrancar.
+        if seen.contains(key) or t - since > 15:
             continue
         # Por su id, o por el de SteamGridDB: un disco grabado en otra biblioteca también se reconoce.
         int sg = int(d["sgdb"])
@@ -101,6 +116,7 @@ every "3s":
         state.incr("disc_rev")
         window.restore()
     state.set("discs_seen", json.stringify(now))
+    state.set("disc_mounts", json.stringify(mounts))
 
 # Lo recoge la página (una vez): un juego que lanzar o un disco que añadir.
 get endpoint("/api/disc/pending"):

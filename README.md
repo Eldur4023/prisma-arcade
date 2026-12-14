@@ -57,7 +57,8 @@ install's `goggame-<id>.info`; `sgdb-<id>` for what only SteamGridDB knows (old 
 system the first time it's needed) names a ROM from its code when it's added (Steam, GOG and SteamGridDB ids are named by their stores), and gives libretro-thumbnails its exact
 name. Covers for DS, 3DS, Wii and GameCube come from GameTDB by that code. A disc is recognized by its id, or by its
 SteamGridDB id when it was burned in another library.
-When a Prisma Arcade disc is mounted, a game of your library with that id is launched (its library
+When a Prisma Arcade disc is mounted (only a drive mounted in the last 15 s: preparing a game onto a USB stick that is
+already plugged in does not launch it), a game of your library with that id is launched (its library
 copy: nothing on the disc runs unless you added it); an unknown one opens "Add a game", filled in and with the disc's
 images. With Prisma Arcade closed, a systemd user unit (`prisma-arcade-disc.path`, set up by `deploy/install.sh`) opens it
 when such a disc is mounted. On Windows, drives D: to Z: are checked while the app is open.

@@ -76,16 +76,24 @@ post endpoint("/api/games"):
     string kind = kind_for(platform)
     if kind == "native":
         await make_runnable(exe)
-    int emu = int(form("emulator_id", "0"))
     string mode = form("copy", "none")
     require mode == "none" or mode == "file" or mode == "folder" else status(400)
-    await sqlite.exec("insert into games(name, platform, kind, exe, args, workdir, prefix, emulator_id) values(?,?,?,?,?,?,?,?)",
-        name, platform, kind, exe, form("args", ""), npath(form("workdir", "")), npath(form("prefix", "")), emu > 0 ? emu : null)
-    int id = await sqlite.last_id()
-    if form("disc_root", "") != "":
-        await adopt_disc(id, form("disc_root", ""))
+    int id = await insert_game(name, platform, exe)
+    string root = npath(form("disc_root", ""))
+    if root != "":
+        await adopt_disc(id, root)
+        # Sin copiar a la biblioteca, el juego se queda en el disco: se guarda su ruta dentro de él, no dónde se montó.
+        if mode == "none" and exe.starts_with(root + "/"):
+            await sqlite.exec("update games set disc_exe = ? where id = ? and disc_id != ''", exe.slice(len(root.split("")) + 1), id)
     string warn = mode == "none" ? "" : await queue_copy("games", id, name, exe, mode)
     return { "id": id, "warning": warn }
+
+# Inserta un juego con lo del formulario de «Añadir un juego» (args, carpeta de trabajo, prefijo, emulador). Devuelve su id.
+fn int insert_game(string name, string platform, string exe):
+    int emu = int(form("emulator_id", "0"))
+    await sqlite.exec("insert into games(name, platform, kind, exe, args, workdir, prefix, emulator_id) values(?,?,?,?,?,?,?,?)",
+        name, platform, kind_for(platform), exe, form("args", ""), npath(form("workdir", "")), npath(form("prefix", "")), emu > 0 ? emu : null)
+    return await sqlite.last_id()
 
 post endpoint("/api/games/:id/update", int id):
     require api_ok() else status(401)

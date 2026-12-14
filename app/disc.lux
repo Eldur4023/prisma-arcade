@@ -143,27 +143,16 @@ fn string art_column(string kind):
     require ["cover", "hero", "logo"].contains(kind) else abort(500)
     return kind
 
-# Prepara un juego para grabarlo: escribe .prisma-arcade/ en su carpeta (la de la biblioteca), que es lo que se graba.
-post endpoint("/api/games/:id/disc-prepare", int id):
-    require api_ok() else status(401)
-    List<Json> rows = await sqlite.query("select * from games where id = ?", id)
-    require len(rows) > 0 else status(404)
-    Json g = rows[0]
-    string exe = str(g["exe"])
-    require str(g["kind"]) != "lutris" and os.is_file(exe) else status(400, "This game has no file to put on a disc.")
-    string dest = str(g["copy_dest"])
-    string root = dest != "" and exe.starts_with(dest + "/") ? dest : os.path_dirname(exe)
-    string lib = await games_dir()
-    require root.starts_with(lib + "/") or await folder_copy_allowed(root) else status(400, "Its folder is too general to burn whole (" + root + "): copy the game to the library first.")
-    string gid = await game_gid(g)
-    # Lo que falte de imágenes se busca ahora: el disco las lleva y no dependerá de Internet.
-    await find_art(g)
-    g = (await sqlite.query("select * from games where id = ?", id))[0]
-    string dir = disc_dir(root)
+# Escribe en dir (la carpeta .prisma-arcade/ de un disco) game.json e imágenes del juego g, cuyo fichero está en exe_rel
+# dentro del disco. Lo que falte de imágenes se busca antes: el disco las lleva y no dependerá de Internet. Devuelve su id.
+fn string write_disc_meta(Json g0, string dir, string exe_rel):
+    string gid = await game_gid(g0)
+    await find_art(g0)
+    Json g = (await sqlite.query("select * from games where id = ?", int(g0["id"])))[0]
     os.make_dir(dir)
     int sg = await sgdb_id(g)
     Json m = { "format": 1, "id": gid, "sgdb": sg > 0 ? sg : 0, "name": str(g["name"]), "platform": str(g["platform"]),
-               "exe": exe.slice(len(root.split("")) + 1), "args": str(g["args"]) }
+               "exe": exe_rel, "args": str(g["args"]) }
     await os.write_file(dir + "/game.json", json.stringify(m))
     for string kind in ["cover", "hero", "logo"]:
         string p = await art_path(g, kind)
@@ -172,5 +161,198 @@ post endpoint("/api/games/:id/disc-prepare", int id):
                 os.remove_file(dir + "/" + kind + ext)
         if p != "" and os.is_file(p):
             await os.copy_file(p, dir + "/" + kind + os.path_ext(p).lower(), true)
+    return gid
+
+# Prepara un juego para grabarlo: escribe .prisma-arcade/ en su carpeta (la de la biblioteca), que es lo que se graba.
+post endpoint("/api/games/:id/disc-prepare", int id):
+    require api_ok() else status(401)
+    List<Json> rows = await sqlite.query("select * from games where id = ?", id)
+    require len(rows) > 0 else status(404)
+    Json g = rows[0]
+    string exe = str(g["exe"])
+    require str(g["kind"]) != "lutris" and str(g["disc_exe"]) == "" and os.is_file(exe) else status(400, "This game has no file to put on a disc.")
+    string dest = str(g["copy_dest"])
+    string root = dest != "" and exe.starts_with(dest + "/") ? dest : os.path_dirname(exe)
+    string lib = await games_dir()
+    require root.starts_with(lib + "/") or await folder_copy_allowed(root) else status(400, "Its folder is too general to burn whole (" + root + "): copy the game to the library first.")
+    await write_disc_meta(g, disc_dir(root), exe.slice(len(root.split("")) + 1))
     await open_folder(root)
     return { "dir": root }
+
+# ── Juegos que viven en un disco ──
+# Sin ruta fija: se busca entre las unidades montadas la que lleve su id. Devuelve la ruta del juego o "" si no está.
+fn string disc_game_exe(Json g):
+    for string root in disc_roots():
+        Json d = await read_disc(root)
+        if d != null and str(d["id"]) == str(g["disc_id"]):
+            string exe = root + "/" + npath(str(g["disc_exe"]))
+            if safe_rel(str(g["disc_exe"])) and os.is_file(exe):
+                await sqlite.exec("update games set exe = ? where id = ?", exe, int(g["id"]))
+                return exe
+    return ""
+
+# ── «Preparar un disco» desde «Añadir un juego» ──
+# El juego se copia a una unidad montada (USB…) o se graba en un DVD, con .prisma-arcade/ en la raíz y el nombre del
+# juego como nombre del disco. En el disco queda en <nombre>/; la biblioteca guarda esa ruta y el id, no dónde se monta.
+
+# Grabadoras de DVD: /dev/sr* en Linux; en Windows, las letras de sus unidades.
+fn List<string> burners():
+    if not is_win():
+        return os.glob("/dev/sr*")
+    List<string> out = []
+    Json r = await powershell("Get-CimInstance Win32_CDROMDrive | ForEach-Object { $_.Drive }")
+    for string l in str(r["stdout"]).split("\n"):
+        if l.trim() != "":
+            out.add(l.trim().upper())
+    return out
+
+get endpoint("/api/disc/targets"):
+    require api_ok() else status(401)
+    List<string> dvds = await burners()
+    List<Json> out = []
+    for string root in disc_roots():
+        if not dvds.contains(root):
+            out.add({ "kind": "drive", "path": root, "name": is_win() ? root : os.path_basename(root), "free": os.disk_usage(root)["free"],
+                      "busy": os.path_exists(disc_dir(root)) })
+    for string d in dvds:
+        out.add({ "kind": "dvd", "path": d, "name": d, "free": 0, "busy": false })
+    return out
+
+# El nombre del disco: el del juego, solo con letras y números ASCII, espacios y guiones, como mucho max caracteres.
+fn string disc_label(string name, int max):
+    string out = ""
+    for string c in name:
+        if "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-".contains(c):
+            out = out + c
+        elif c == " " and out != "" and not out.ends_with(" "):
+            out = out + " "
+    out = out.slice(0, max).trim()
+    return out == "" ? "PRISMA ARCADE" : out
+
+# Cambia el nombre de una unidad montada; si no se puede, se queda como estaba (solo se ve en el explorador).
+fn void label_drive(string root, string name):
+    if is_win():
+        await os.run("cmd", ["/c", "label", root, disc_label(name, 11)])
+        return
+    Json src = await os.run("findmnt", ["-no", "SOURCE", "-M", root])
+    Json fs = await os.run("findmnt", ["-no", "FSTYPE", "-M", root])
+    string dev = str(src["stdout"]).trim()
+    string t = str(fs["stdout"]).trim()
+    if not dev.starts_with("/dev/"):
+        return
+    # FAT: 11 caracteres en mayúsculas; exFAT: 15; el resto (NTFS, ext4…): 32.
+    string label = t == "vfat" ? disc_label(name, 11).upper() : disc_label(name, t == "exfat" ? 15 : 32)
+    # udisks lo hace sin contraseña para un USB del usuario (como el gestor de archivos).
+    Json r = await os.run("gdbus", ["call", "--system", "--dest", "org.freedesktop.UDisks2", "--object-path",
+        "/org/freedesktop/UDisks2/block_devices/" + os.path_basename(dev), "--method", "org.freedesktop.UDisks2.Filesystem.SetLabel", "'" + label + "'", "{}"])
+    if int(r["status"]) != 0:
+        log.warn("no se pudo cambiar el nombre de " + root + ": " + str(r["stderr"]).trim())
+
+post endpoint("/api/disc/make"):
+    require api_ok() else status(401)
+    string name = form("name", "").trim()
+    string platform = form("platform", "")
+    string exe = npath(form("exe", ""))
+    require name != "" and platform != "" and exe != "" else status(400)
+    require os.is_file(exe) else status(400, "file not found")
+    string mode = form("copy", "file")
+    require mode == "file" or mode == "folder" else status(400)
+    string target = npath(form("target", ""))
+    List<string> dvds = await burners()
+    bool dvd = dvds.contains(target)
+    require dvd or disc_roots().contains(target) else status(400, "That drive is no longer there.")
+    string src = mode == "folder" ? os.path_dirname(exe) : exe
+    require mode == "file" or await folder_copy_allowed(src) else status(400, "The folder " + src + " is not copied whole: choose “only the file”.")
+    int total = await size_of(src)
+    if dvd:
+        require is_win() or await which("xorriso") != "" else status(400, "Install xorriso to burn DVDs.")
+        require str(state.get("burn_state", "")) != "burning" else status(409, "A disc is already being burned.")
+    else:
+        require not os.path_exists(disc_dir(target)) else status(409, "That drive already has a Prisma Arcade game: use another one or delete its .prisma-arcade folder.")
+        require total >= 0 and int(os.disk_usage(target)["free"]) > total + 50000000 else status(400, "Not enough free space in " + target)
+    if kind_for(platform) == "native":
+        await make_runnable(exe)
+    int id = await insert_game(name, platform, exe)
+    string slug = slugify(name)
+    string rel = slug + "/" + os.path_basename(exe)
+    # .prisma-arcade/ se prepara aparte (data/disc/<id>) y va al disco cuando el juego ya está entero en él.
+    string staging = os.path_abs("data/disc/" + str(id))
+    await write_disc_meta((await sqlite.query("select * from games where id = ?", id))[0], staging + "/.prisma-arcade", rel)
+    # Mientras tanto se juega desde el original: disc_id sigue '' hasta que el disco esté listo.
+    await sqlite.exec("update games set disc_exe = ? where id = ?", rel, id)
+    if dvd:
+        await start_burn(id, name, target, src, slug, mode, staging)
+        return { "id": id, "burning": true }
+    string dest = target + "/" + slug
+    await sqlite.exec("update games set copy_from = ?, copy_dest = ?, copy_exe = ?, copy_state = 'queued', copy_total = ? where id = ?",
+        src, dest, dest + "/" + os.path_basename(exe), total, id)
+    return { "id": id }
+
+# Al acabar la copia a una unidad (copy.lux): se le pone .prisma-arcade/ y el nombre, y el juego pasa a vivir en ella.
+fn void disc_copy_done(Json g):
+    if str(g["disc_exe"]) == "" or str(g["disc_id"]) != "":
+        return
+    string root = os.path_dirname(str(g["copy_dest"]))
+    string staging = os.path_abs("data/disc/" + str(int(g["id"])))
+    string err = await copy_native(staging + "/.prisma-arcade", disc_dir(root))
+    if err != "":
+        log.warn("no se pudo escribir .prisma-arcade en " + root + ": " + err)
+        return
+    await sqlite.exec("update games set disc_id = gid where id = ?", int(g["id"]))
+    await label_drive(root, str(g["name"]))
+
+# Graba en segundo plano (una cada vez): xorriso en Linux; en Windows, burn.ps1 (IMAPI2, en UDF por los ficheros de más de 4 GB).
+fn void start_burn(int id, string name, string target, string src, string slug, string mode, string staging):
+    os.make_dir("data/logs")
+    string logf = os.path_abs("data/logs/burn-" + str(id) + ".log")
+    string label = disc_label(name, 32)
+    int h = 0
+    if is_win():
+        h = proc.start("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", winpath(os.path_abs("burn.ps1")), target, label,
+            winpath(src), slug, winpath(staging + "/.prisma-arcade")], { "stdout": "null", "stderr": logf })
+    else:
+        # -file_size_limit off: ficheros de más de 4 GB (ISO 9660 nivel 3).
+        string to = mode == "folder" ? "/" + slug : "/" + slug + "/" + os.path_basename(src)
+        h = proc.start("xorriso", ["-outdev", target, "-blank", "as_needed", "-volid", label, "-joliet", "on", "-file_size_limit", "off",
+            "-map", src, to, "-map", staging + "/.prisma-arcade", "/.prisma-arcade", "-commit", "-eject", "all"], { "stdout": "null", "stderr": logf })
+    state.set("burn_state", "burning")
+    state.set("burn", json.stringify({ "id": id, "handle": h, "name": name, "log": logf }))
+
+every "2s":
+    if str(state.get("burn_state", "")) != "burning":
+        return
+    Json b = json.parse(str(state.get("burn", "{}")))
+    int id = int(b["id"])
+    Json code = null
+    bool lost = false
+    try:
+        code = await proc.wait(int(b["handle"]), 0)
+    catch e:
+        lost = true
+    if not lost and code == null:
+        return
+    if not lost:
+        proc.close(int(b["handle"]))
+    if not lost and int(code) == 0:
+        await sqlite.exec("update games set disc_id = gid where id = ?", id)
+        state.set("burn_state", "done")
+    else:
+        # Sin disco: el juego se queda como uno normal, en su sitio de siempre.
+        await sqlite.exec("update games set disc_exe = '' where id = ? and disc_id = ''", id)
+        string tail = os.is_file(str(b["log"])) ? (await os.read_file(str(b["log"]))).slice(-800) : ""
+        b["error"] = tail
+        state.set("burn", json.stringify(b))
+        state.set("burn_state", "error")
+    state.incr("run_rev")
+
+# Estado de la grabación para la página: burning, done o error (con el final del registro). Lo acabado se lee una vez.
+get endpoint("/api/disc/burn"):
+    require api_ok() else status(401)
+    string st = str(state.get("burn_state", ""))
+    if st == "":
+        return {}
+    Json b = json.parse(str(state.get("burn", "{}")))
+    b["state"] = st
+    if st != "burning":
+        state.remove("burn_state")
+    return b

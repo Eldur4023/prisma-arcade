@@ -140,6 +140,8 @@ fn void copy_finish(string t, Json g, string err):
         # El original de un juego de disco se queda en el disco: no hay nada que mandar a la papelera.
         if t == "games":
             await sqlite.exec("update games set copy_state = '', copy_from = '' where id = ? and disc_id != ''", int(g["id"]))
+            # Una copia a un disco («Preparar un disco», disc.lux): el disco queda listo.
+            await disc_copy_done(g)
     else:
         log.warn("copia de " + str(g["copy_from"]) + " fallida: " + err)
         string q = "update " + copy_table(t) + " set copy_state = 'error' where id = ?"
@@ -166,7 +168,9 @@ fn bool copy_start(string t):
         await copy_finish(t, g, await copy_native(src, dest))
         return true
     # --reflink=auto: en btrfs/xfs la copia es instantánea y no ocupa el doble hasta que algo cambie.
-    List<string> args = os.is_dir(src) ? ["-a", "--reflink=auto", src + "/.", dest] : ["-a", "--reflink=auto", src, dest + "/"]
+    # A un disco (USB en exFAT/FAT) sin -a: no guarda permisos ni dueño y cp fallaría al intentarlo.
+    List<string> flags = dest.starts_with(await games_dir() + "/") ? ["-a", "--reflink=auto"] : ["-r"]
+    List<string> args = os.is_dir(src) ? flags.concat([src + "/.", dest]) : flags.concat([src, dest + "/"])
     int h = proc.start("cp", args, { "stdout": "null", "stderr": "null" })
     string q = "update " + copy_table(t) + " set copy_state = 'copying', copy_handle = ? where id = ?"
     await sqlite.exec(q, h, int(g["id"]))
@@ -193,7 +197,7 @@ fn string copy_native(string src, string dest):
 # Progreso de las copias en curso o en cola, y los originales que ya se pueden borrar (kind: game | emu).
 get endpoint("/api/copies"):
     require api_ok() else status(401)
-    List<Json> rows = await sqlite.query("select 'game' as kind, id, name, copy_from, copy_dest, copy_state, copy_total from games where copy_state != '' union all select 'emu', id, name, copy_from, copy_dest, copy_state, copy_total from emulators where copy_state != '' order by 1 desc, 2")
+    List<Json> rows = await sqlite.query("select 'game' as kind, id, name, copy_from, copy_dest, copy_state, copy_total, disc_exe != '' as to_disc from games where copy_state != '' union all select 'emu', id, name, copy_from, copy_dest, copy_state, copy_total, 0 from emulators where copy_state != '' order by 1 desc, 2")
     for Json r in rows:
         r["copied"] = str(r["copy_state"]) == "copying" ? await size_of(str(r["copy_dest"])) : 0
         r["original_exists"] = os.path_exists(str(r["copy_from"]))

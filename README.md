@@ -44,6 +44,12 @@ done, it launches from the copy and the app offers to send the original to the t
 **Games on disc** (DVD, Blu-ray, USB…): a game's ⚙ menu → "Prepare for disc" writes a `.prisma-arcade/` folder
 (`game.json` with the game's id, its SteamGridDB id, name, platform and executable path, plus its images, looked up
 first if missing) into the game's folder; burn that folder's contents.
+Or do it all from "Add a game" → "Or put it on a disc": pick a mounted drive (the game is copied to `<name>/` on it,
+`.prisma-arcade/` is written to its root once the copy is complete, and the drive is renamed after the game through
+udisks, or `label` on Windows) or a DVD burner (burned with `xorriso` on Linux, which must be installed, or IMAPI2 in
+UDF on Windows: `app/burn.ps1`). Such a game lives on its disc: the library keeps its id and its path inside the disc,
+never where it's mounted, so Play looks for the mounted disc with that id (any drive letter, any label) and asks you
+to insert it when it isn't there. Adding a game from a disc without copying it to the library works the same way.
 
 Every game gets a universal id, `<source>-<that source's own id>`, the same on every machine:
 `steam-<appid>` for PC games on Steam (from a `steam_appid.txt` next to the executable, else the store); `nds-`, `3ds-`, `gba-` + the 4-letter game code and `wii-`, `gc-` + the 6-character

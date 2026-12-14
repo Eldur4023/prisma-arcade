@@ -89,6 +89,12 @@ on start:
         await sqlite.exec("alter table games add column sgdb_id integer not null default 0")
     catch e:
         log.info("columna sgdb_id ya presente")
+    # Un juego que vive en un disco (disc.lux): su fichero dentro del disco. Sin ruta fija: al jugar se busca el disco
+    # con su disc_id. Con disc_id '' es un disco que se está preparando (aún se juega desde el original).
+    try:
+        await sqlite.exec("alter table games add column disc_exe text not null default ''")
+    catch e:
+        log.info("columna disc_exe ya presente")
     await sqlite.exec("create table if not exists settings(k text primary key, v text not null)")
     await sqlite.exec("create table if not exists running(game_id integer primary key, handle integer not null, started integer not null)")
     # Los procesos de una ejecución anterior ya no tienen asa: su tiempo no se puede medir.

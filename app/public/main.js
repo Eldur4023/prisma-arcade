@@ -103,7 +103,9 @@ function noticeHTML(c, cls = "") {
   const name = esc(c.name);
   if (c.copy_state === "queued" || c.copy_state === "copying") {
     const pct = c.copy_total ? Math.min(100, Math.round((c.copied / c.copy_total) * 100)) : 0;
-    const head = c.copy_state === "queued" ? t("Queued to copy <b>{name}</b> to the library…", { name })
+    const head = c.to_disc ? (c.copy_state === "queued" ? t("Queued to copy <b>{name}</b> to the disc…", { name })
+      : t("Copying <b>{name}</b> to the disc… {pct} %", { name, pct }))
+      : c.copy_state === "queued" ? t("Queued to copy <b>{name}</b> to the library…", { name })
       : t("Copying <b>{name}</b> to the library… {pct} %", { name, pct });
     return `<div class="notice ${cls}"><span class="ic">⧉</span><div class="txt">${head}
       <small>${esc(c.copy_from)} → ${esc(c.copy_dest)} · ${size(c.copy_total)}</small><div class="progress"><i style="width:${pct}%"></i></div></div></div>`;
@@ -113,7 +115,9 @@ function noticeHTML(c, cls = "") {
       <small>${esc(c.copy_from)}</small></div><button class="btn" data-retry="${c.kind}:${c.id}">${t("Retry")}</button><button class="btn" data-keep="${c.kind}:${c.id}">${t("Dismiss")}</button></div>`;
   }
   if (!c.original_exists) return "";
-  return `<div class="notice warn ${cls}"><span class="ic">🗑</span><div class="txt">${t("<b>{name}</b> is already copied to the library: the original is no longer needed ({size}).", { name, size: size(c.copy_total) })}
+  const doneText = c.to_disc ? t("<b>{name}</b> is on the disc: the original is no longer needed ({size}).", { name, size: size(c.copy_total) })
+    : t("<b>{name}</b> is already copied to the library: the original is no longer needed ({size}).", { name, size: size(c.copy_total) });
+  return `<div class="notice warn ${cls}"><span class="ic">🗑</span><div class="txt">${doneText}
     <small>${esc(c.copy_from)}</small></div><button class="btn primary" data-trash="${c.kind}:${c.id}">${t("Move original to trash")}</button>
     <button class="btn" data-keep="${c.kind}:${c.id}">${t("Keep it")}</button></div>`;
 }
@@ -385,13 +389,13 @@ function openMenu(id, x, y) {
     [t("Open folder"), () => api(`/api/games/${id}/folder`, {}).catch(() => toast(t("No folder for this game"), true))],
   ];
   if (g.kind === "lutris") items.push([t("Configure in Lutris"), () => api("/api/lutris/open", {})]);
-  if (g.kind !== "lutris") items.push([t("Prepare for disc"), async () => {
+  if (g.kind !== "lutris" && !g.disc_exe) items.push([t("Prepare for disc"), async () => {
     const r = await api(`/api/games/${id}/disc-prepare`, {}).catch((e) => (toast(e.message, true), null));
     if (r) toast(t("Ready: burn the contents of {dir}", { dir: r.dir }));
   }]);
   if (g.kind === "rom") items.push([t("Configure emulator"), () => api(`/api/games/${id}/emulator`, {}).catch((e) => toast(e.message, true))]);
   items.push(["-"], [g.kind === "lutris" ? t("Hide from library") : t("Remove from library"), async () => {
-    const copied = g.kind !== "lutris" && g.copy_dest && g.copy_state !== "copying" && g.copy_state !== "queued";
+    const copied = g.kind !== "lutris" && !g.disc_exe && g.copy_dest && g.copy_state !== "copying" && g.copy_state !== "queued";
     const r = await ask({ title: t("Remove “{name}”?", { name: g.name }), ok: t("Remove"), danger: true,
       text: g.kind === "lutris" ? t("It's hidden from Prisma Arcade. It stays installed in Lutris.") : copied ? t("It's removed from the library.") : t("It's removed from the library. No file is deleted."),
       check: copied ? t("Also move its copy to trash ({path})", { path: g.copy_dest }) : "" });
@@ -594,8 +598,37 @@ function openGameDialog(g) {
   }
   syncGameForm();
   if (g) gf.emulator_id.value = g.emulator_id || "0";
-  if (!g) copyPlan();
+  if (!g) { copyPlan(); discTargets(); }
   $("#game-dialog").showModal();
+}
+
+// «Ponerlo en un disco» (disc.lux): en vez de a la biblioteca, el juego va a una unidad montada o a un DVD.
+async function discTargets() {
+  const list = await api("/api/disc/targets").catch(() => []);
+  gf.target.innerHTML = `<option value="">${esc(t("No, keep it on this computer"))}</option>` + list.map((d) => {
+    const text = d.kind === "dvd" ? t("Burn a DVD in {name}", { name: d.name }) : t("Copy to the drive {name} ({free} free)", { name: d.name, free: size(d.free) });
+    return `<option value="${esc(d.path)}"${d.busy ? " disabled" : ""}>${esc(text + (d.busy ? " · " + t("it already has a game") : ""))}</option>`;
+  }).join("");
+  discNote();
+}
+function discNote() {
+  const on = !!gf.target.value;
+  gf.classList.toggle("to-disc", on);
+  $("#disc-note").textContent = on ? t("The game goes to the disc with its id and images, and the disc is named after it. The library remembers the disc, not where it's mounted: to play, insert it.") : "";
+}
+gf.target.onchange = discNote;
+// Una grabación en curso: se sigue hasta que acaba.
+async function watchBurn() {
+  const b = await api("/api/disc/burn").catch(() => ({}));
+  if (b.state === "burning") {
+    $("#status").textContent = t("Burning the disc of {name}…", { name: b.name });
+    setTimeout(watchBurn, 3000);
+    return;
+  }
+  $("#status").textContent = "";
+  if (b.state === "done") toast(t("The disc of {name} is ready", { name: b.name }));
+  if (b.state === "error") toast(t("Couldn't burn the disc of {name}", { name: b.name }) + (b.error ? ": " + b.error.trim().split("\n").pop() : ""), true);
+  if (b.state) load().catch(() => {});
 }
 $("#game-cancel").onclick = () => $("#game-dialog").close();
 
@@ -637,6 +670,12 @@ gf.onsubmit = async (e) => {
     } else if (editing) {
       await api(`/api/games/${editing.id}/update`, { ...data, name: gf.name.value, platform: gf.platform.value, exe: gf.exe.value,
         args: gf.args.value, prefix: gf.prefix.value, workdir: gf.workdir.value, emulator_id: gf.emulator_id.value });
+    } else if (data.target) {
+      const r = await api("/api/disc/make", { ...data, copy: gf.copy_mode.value || "file" });
+      if (r.burning) { toast(t("Burning the disc. Don't take it out until it's ejected.")); watchBurn(); }
+      else toast(t("Copying to the disc. I'll let you know when it's ready."));
+      await load();
+      go({ name: "game", id: r.id });
     } else {
       data.copy = gf.copy_on.checked && !$("#copy-box").hidden && gf.copy_mode.value ? gf.copy_mode.value : "none";
       delete data.copy_on; delete data.copy_mode;
@@ -769,6 +808,7 @@ async function live() {
   setTimeout(live, 2000);
 }
 live();
+watchBurn();
 // Un disco de Prisma Arcade (disc.lux): si su juego está en la biblioteca se lanza; si no, se ofrece añadirlo.
 async function checkDisc() {
   const r = await api("/api/disc/pending").catch(() => ({}));

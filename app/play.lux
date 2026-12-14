@@ -133,6 +133,11 @@ post endpoint("/api/games/:id/play", int id):
     if str(g["kind"]) == "lutris":
         await os.run("setsid", ["-f", "sh", "-c", "exec > /dev/null 2>&1 < /dev/null; exec lutris lutris:rungameid/\"$0\"", str(int(g["lutris_id"]))])
         return { "ok": true }
+    # Un juego de disco se lanza desde el disco que lleve su id, esté montado donde esté.
+    if str(g["disc_exe"]) != "" and str(g["disc_id"]) != "":
+        string found = await disc_game_exe(g)
+        require found != "" else { "error": "Insert the disc “" + str(g["name"]) + "”", "insert_disc": true }.status(409)
+        g["exe"] = found
     require os.path_exists(str(g["exe"])) else { "error": "Not found: " + str(g["exe"]) }.status(422)
     Json c = await launch_command(g)
     require c["error"] == null else c.status(422)

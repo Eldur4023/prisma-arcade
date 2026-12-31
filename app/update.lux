@@ -1,6 +1,6 @@
 # update.lux — Updates from the GitHub releases: no compiler or git needed on the user's machine.
 #
-# GET  /api/update   asks GitHub for the latest release; if its tag is not this build's version, it returns
+# GET  /api/update   asks GitHub for the latest release; if its tag is newer than this build's version, it returns
 #                    {available, version, notes}.
 # POST /api/update   downloads this platform's binary from that release and puts it in place of the running
 #                    executable (PRISMA_EXE, set by the runtime). The new version starts on the next launch.
@@ -25,6 +25,17 @@ on start:
 fn Json latest_release():
     return await fetch_json("https://api.github.com/repos/" + repo() + "/releases/latest", ["Accept: application/vnd.github+json"])
 
+# Is version a later than b? Number by number: 0.2.10 comes after 0.2.9.
+fn bool newer(string a, string b):
+    List<string> x = a.split(".")
+    List<string> y = b.split(".")
+    for int i in range(3):
+        int m = i < len(x) ? int("0" + x[i]) : 0
+        int n = i < len(y) ? int("0" + y[i]) : 0
+        if m != n:
+            return m > n
+    return false
+
 get endpoint("/api/update"):
     require api_ok() else status(401)
     Json r = await latest_release()
@@ -32,7 +43,7 @@ get endpoint("/api/update"):
         return { "available": false }
     string tag = str(r["tag_name"])
     string v = tag.starts_with("v") ? tag.slice(1) : tag
-    return { "available": v != app_version(), "version": v, "current": app_version(), "notes": r["body"] == null ? "" : str(r["body"]) }
+    return { "available": newer(v, app_version()), "version": v, "current": app_version(), "notes": r["body"] == null ? "" : str(r["body"]) }
 
 post endpoint("/api/update"):
     require api_ok() else status(401)

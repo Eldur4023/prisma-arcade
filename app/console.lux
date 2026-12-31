@@ -1,0 +1,300 @@
+# console.lux — las partidas de la Nintendo 3DS, sincronizadas con las del emulador.
+#
+# La consola lleva la app SaveSync, que sube y baja partidas por HTTP. Con la opción activada (Ajustes), un segundo
+# proceso de Prisma Arcade (`--saves`, con console-server.app) escucha en la red de casa mientras Prisma Arcade está abierto
+# y guarda todas las versiones en data/console-saves/saves/<title id>/. Aquí se arranca ese proceso y se compara cada
+# juego de 3DS de la biblioteca con la última versión: al jugar se trae lo de la consola y al salir se deja lo jugado.
+# Si han cambiado los dos lados no se toca nada: se elige en la página del juego. Las versiones viejas nunca se borran.
+# "Gestionar archivos de guardado" enseña un QR que la consola lee con su cámara: entonces sí se queda sola la más nueva.
+
+fn string console_dir():
+    return os.path_abs("data/console-saves")
+
+fn string console_port():
+    return os.getenv("PRISMA_CONSOLE_PORT", "8790")
+
+# ── El servidor ──
+
+every "2s":
+    bool wanted = await setting("console_saves") == "1"
+    int h = int(state.get("console_server", 0))
+    if h != 0 and (not wanted or not proc.alive(h)):
+        # Al cerrar el asa se cierra su entrada estándar, y con ella el proceso termina.
+        proc.close(h)
+        state.set("console_server", 0)
+        h = 0
+    # Si no arranca (el puerto está ocupado), se vuelve a intentar cada 15 s.
+    if not wanted or h != 0 or time.now_seconds() < int(state.get("console_retry", 0)):
+        return
+    state.set("console_retry", time.now_seconds() + 15)
+    os.make_dir(console_dir())
+    os.make_dir("data/logs")
+    Json env = { "SAVESYNC_DATA": console_dir(), "SAVESYNC_ZONE": await local_zone() }
+    state.set("console_server", proc.start(os.getenv("PRISMA_EXE", ""), ["--saves", os.path_abs("console-server.app"), console_port()],
+        { "stdin": "pipe", "stdout": "null", "stderr": os.path_abs("data/logs/console-server.log"), "env": env }))
+
+fn string local_zone():
+    if is_win():
+        return "UTC"
+    Json r = await os.run("readlink", ["-f", "/etc/localtime"])
+    List<string> parts = str(r["stdout"]).trim().split("/zoneinfo/")
+    return len(parts) == 2 ? parts[1] : "UTC"
+
+fn string console_key():
+    string f = console_dir() + "/key.txt"
+    return os.is_file(f) ? (await os.read_file(f)).trim() : ""
+
+# La dirección de este equipo en la red de casa: la de la ruta de salida.
+fn string lan_address():
+    if is_win():
+        Json w = await powershell("(Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1).IPv4Address.IPAddress")
+        return str(w["stdout"]).trim()
+    Json r = await os.run("ip", ["-4", "route", "get", "192.0.2.1"])
+    List<string> parts = str(r["stdout"]).split(" src ")
+    return len(parts) > 1 ? parts[1].trim().split(" ")[0] : ""
+
+# Una petición al servidor. La clave va en un fichero: en los argumentos la vería cualquiera con `ps`.
+fn Json console_ask(List<string> extra, string path):
+    string hf = console_dir() + "/header.txt"
+    savetar.store(hf, "X-Key: " + await console_key() + "\n")
+    os.chmod(hf, "600")
+    List<string> args = ["-s", "--noproxy", "*", "--max-time", "20", "-H", "@" + hf, "-H", "Expect:", "-w", "\n%{http_code}"]
+    Json r = await os.run("curl", args.concat(extra).concat(["http://127.0.0.1:" + console_port() + "/v1/saves" + path]), { "timeout_ms": 25000 })
+    List<string> lines = str(r["stdout"]).split("\n")
+    return { "code": int("0" + lines[len(lines) - 1]), "body": lines[0] }
+
+# ── Las versiones guardadas ──
+
+# Los nombres sin .tar, la más nueva primero.
+fn List<string> console_versions(string id):
+    string dir = console_dir() + "/saves/" + id
+    List<string> out = []
+    if os.is_dir(dir):
+        for string f in os.list_dir(dir):
+            if f.ends_with(".tar"):
+                out.add(f.slice(0, -4))
+    return out.sort().reverse()
+
+# Sube la partida, jugada hace `age` segundos, como versión nueva después de `base`: si la consola ha subido otra entretanto, no lo hace.
+# { error, version }
+fn Json console_put(string id, string name, string base, string tar, int age):
+    string f = console_dir() + "/upload.tar"
+    savetar.store(f, tar)
+    Json r = await console_ask(["-X", "PUT", "--data-binary", "@" + f], "/" + id + "?name=" + encoding.url_encode(name) + "&base=" + base + "&age=" + str(age))
+    os.remove_file(f)
+    switch int(r["code"]):
+        case 200:
+            return { "error": "", "version": str(r["body"]).split("\t")[0] }
+        case 409:
+            return { "error": "The console has just uploaded another version. Try again.", "version": "" }
+        case 413:
+            return { "error": "The save is too big (16 MB at most).", "version": "" }
+    return { "error": "The console saves server doesn't answer.", "version": "" }
+
+# ── Un juego ──
+
+# El title id de un juego de 3DS (16 cifras hex), de la cabecera de su ROM; "" si no se puede leer.
+fn string title_id(string exe):
+    string ext = os.path_ext(exe).lower()
+    if not [".3ds", ".cci", ".cxi", ".cia"].contains(ext) or not os.is_file(exe):
+        return ""
+    int at = await ncch_at(exe, ext)
+    if at < 0:
+        return ""
+    List<string> hex = "0123456789abcdef".split("")
+    string id = ""
+    for int b in await read_u8s(exe, at + 280, 8):
+        id = hex[int(b / 16)] + hex[b % 16] + id
+    return id.starts_with("00040000") and len(id) == 16 ? id : ""
+
+# La carpeta donde Azahar (o Citra, Lime3DS) guarda la partida de ese título; "" si no se conoce el emulador.
+fn string emu_save_dir(Json g, string id):
+    Json e = await game_emulator(g)
+    if e == null:
+        return ""
+    Json p = preset_of(e)
+    if p == null or str(p["key"]) != "azahar":
+        return ""
+    string base = is_win() ? npath(os.getenv("APPDATA", "")) : await emu_home(e) + "/data"
+    List<string> roots = is_win() ? ["Azahar", "Lime3DS", "Citra"] : ["azahar-emu", "lime3ds-emu", "citra-emu"]
+    string sd = base + "/" + roots[0] + "/sdmc"
+    for string r in roots.reverse():
+        if os.is_dir(base + "/" + r + "/sdmc"):
+            sd = base + "/" + r + "/sdmc"
+    # Una carpeta user/ junto al programa: su modo portátil.
+    string own = os.path_dirname(str(e["exec"])) + "/user"
+    if str(e["flatpak"]) == "" and os.is_dir(own):
+        sd = own + "/sdmc"
+    string zeros = "0".repeat(32)
+    return sd + "/Nintendo 3DS/" + zeros + "/" + zeros + "/title/" + id.slice(0, 8) + "/" + id.slice(8) + "/data/00000001"
+
+# Cómo está la partida de un juego:
+#   no_id, no_emulator  no se puede sincronizar      none      no hay partida en ningún lado
+#   empty   solo en la consola                       new       solo aquí
+#   same    igual                                    changed   se ha jugado aquí
+#   newer   se ha jugado en la consola               conflict  las dos cosas, o nunca han coincidido
+fn Json console_look(Json g):
+    Json o = { "state": "no_id", "id": await title_id(str(g["exe"])), "folder": "", "tar": "", "crc": "", "version": "" }
+    if o["id"] == "":
+        return o
+    o["folder"] = await emu_save_dir(g, str(o["id"]))
+    if o["folder"] == "":
+        o["state"] = "no_emulator"
+        return o
+    List<string> all = console_versions(str(o["id"]))
+    string last = len(all) > 0 ? all[0] : ""
+    o["version"] = last
+    o["tar"] = savetar.pack(str(o["folder"]))
+    if o["tar"] == "":
+        o["state"] = last == "" ? "none" : "empty"
+        return o
+    o["crc"] = savetar.checksum(str(o["tar"]))
+    if last == "":
+        o["state"] = "new"
+        return o
+    if last.ends_with("-" + str(o["crc"])):
+        await console_mark(str(o["folder"]), last, str(o["crc"]))
+        o["state"] = "same"
+        return o
+    List<Json> s = await sqlite.query("select version, crc from console_synced where folder = ?", str(o["folder"]))
+    o["state"] = "conflict"
+    if len(s) > 0 and s[0]["crc"] == o["crc"]:
+        o["state"] = "newer"
+    else if len(s) > 0 and s[0]["version"] == last:
+        o["state"] = "changed"
+    return o
+
+fn void console_mark(string folder, string version, string crc):
+    await sqlite.exec("insert into console_synced(folder, version, crc) values(?,?,?) on conflict(folder) do update set version = excluded.version, crc = excluded.crc", folder, version, crc)
+
+# Hace cuántos segundos se jugó la partida de una versión (su .tar lleva esa fecha).
+fn int version_age(string id, string version):
+    int s = time.now_seconds() - int(os.mtime_ms(console_dir() + "/saves/" + id + "/" + version + ".tar") / 1000)
+    return s > 0 ? s : 0
+
+# Pone de acuerdo los dos lados. keep decide un conflicto: "here", "console" o "newest" (la jugada más tarde; si empatan
+# se queda como está, igual que con ""). Devuelve "" o el error.
+fn string console_sync(Json g, string keep):
+    Json o = await console_look(g)
+    string id = str(o["id"])
+    string now = str(o["state"])
+    string folder = str(o["folder"])
+    int age = now == "new" or now == "changed" or now == "conflict" ? savetar.age(folder) : 0
+    if now == "conflict" and keep == "newest":
+        int theirs = version_age(id, str(o["version"]))
+        keep = age < 0 or age == theirs ? "" : age < theirs ? "here" : "console"
+    age = age > 0 ? age : 0
+    if now == "new" or now == "changed" or (now == "conflict" and keep == "here"):
+        Json sent = await console_put(id, str(g["name"]), str(o["version"]), str(o["tar"]), age)
+        if sent["error"] != "":
+            return str(sent["error"])
+        await console_mark(folder, str(sent["version"]), str(o["crc"]))
+    else if now == "newer" or (now == "conflict" and keep == "console"):
+        string v = str(o["version"])
+        string tar = await os.read_file(console_dir() + "/saves/" + id + "/" + v + ".tar")
+        string crc = savetar.checksum(tar)
+        if not v.ends_with("-" + crc):
+            return "The stored save is damaged. Nothing was changed."
+        if now == "conflict":
+            # La de aquí no está guardada en ningún sitio: queda como versión, y la de la consola vuelve a ser la última.
+            int theirs = version_age(id, v)
+            for string t in [str(o["tar"]), tar]:
+                Json sent = await console_put(id, str(g["name"]), v, t, t == tar ? theirs : age)
+                if sent["error"] != "":
+                    return str(sent["error"])
+                v = str(sent["version"])
+        savetar.replace(folder, tar)
+        await console_mark(folder, v, crc)
+    return ""
+
+# Una cada vez: al salir de un juego y desde la página pueden coincidir. Devuelve "" o el error.
+fn string console_run(Json g, string keep):
+    while state.incr("console_lock") > 1:
+        state.decr("console_lock")
+        await sleep(50)
+    string err = ""
+    try:
+        err = await console_sync(g, keep)
+    catch e:
+        err = e.message
+    state.decr("console_lock")
+    if err != "":
+        log.warn("console save of " + str(g["name"]) + ": " + err)
+    return err
+
+# Al empezar y al terminar un juego. Un fallo no impide jugar: la página del juego dice cómo ha quedado.
+fn void console_auto(Json g):
+    if str(g["platform"]) == "Nintendo 3DS" and await setting("console_saves") == "1":
+        await console_run(g, "")
+        state.incr("run_rev")
+
+# ── API ──
+
+get endpoint("/api/console"):
+    require api_ok() else status(401)
+    if await setting("console_saves") != "1":
+        return { "on": false }
+    List<Json> saves = []
+    string root = console_dir() + "/saves"
+    if os.is_dir(root):
+        for string id in os.list_dir(root):
+            List<string> all = console_versions(id)
+            if len(all) > 0:
+                string f = root + "/" + id + "/" + all[0] + ".tar"
+                string title = root + "/" + id + "/title.txt"
+                saves.add({ "id": id, "name": os.is_file(title) ? (await os.read_file(title)).trim() : id, "versions": len(all),
+                            "at": int(os.mtime_ms(f) / 1000), "size": os.file_size(f) })
+    # Hasta que el servidor arranca por primera vez no hay ni clave.
+    Json r = await console_key() == "" ? { "code": 0 } : await console_ask([], "")
+    return { "on": true, "running": int(r["code"]) == 200, "address": await lan_address(), "port": console_port(), "key": await console_key(), "saves": saves }
+
+post endpoint("/api/console"):
+    require api_ok() else status(401)
+    await sqlite.exec("insert into settings(k, v) values('console_saves', ?) on conflict(k) do update set v = excluded.v", form("on", "") == "1" ? "1" : "0")
+    state.set("console_retry", 0)
+    return status(204)
+
+fn Json console_game(int id):
+    List<Json> rows = await sqlite.query("select * from games where id = ?", id)
+    require len(rows) > 0 and str(rows[0]["platform"]) == "Nintendo 3DS" else status(404)
+    return rows[0]
+
+get endpoint("/api/games/:id/console", int id):
+    require api_ok() else status(401)
+    Json g = await console_game(id)
+    if await setting("console_saves") != "1":
+        return { "state": "off" }
+    return { "state": (await console_look(g))["state"] }
+
+post endpoint("/api/games/:id/console", int id):
+    require api_ok() else status(401)
+    Json g = await console_game(id)
+    require await setting("console_saves") == "1" else status(400)
+    List<Json> busy = await sqlite.query("select 1 from running where game_id = ?", id)
+    require len(busy) == 0 else { "error": "Close the game first." }.status(409)
+    string err = await console_run(g, form("keep", ""))
+    require err == "" else { "error": err }.status(502)
+    return status(204)
+
+# El QR y cómo va. La página lo pide cada poco mientras lo enseña: cada vez se pone de acuerdo con lo que haya subido la
+# consola. linked: lo último que hizo la consola al leer un QR ("up", "down", "same", "choose") y cuándo (ms).
+post endpoint("/api/games/:id/link", int id):
+    require api_ok() else status(401)
+    Json g = await console_game(id)
+    require await setting("console_saves") == "1" else status(400)
+    string key = await console_key()
+    Json r = key == "" ? { "code": 0 } : await console_ask([], "")
+    if int(r["code"]) != 200:
+        return { "state": "starting", "port": console_port() }
+    List<Json> busy = await sqlite.query("select 1 from running where game_id = ?", id)
+    if len(busy) > 0:
+        return { "state": "running" }
+    string err = await console_run(g, "newest")
+    Json o = await console_look(g)
+    string title = str(o["id"])
+    string address = await lan_address()
+    string f = console_dir() + "/saves/" + title + "/linked.txt"
+    bool linked = title != "" and os.is_file(f)
+    return { "state": o["state"], "error": err, "port": console_port(), "address": address,
+             "code": title == "" or address == "" or o["state"] == "no_emulator" ? "" : "savesync://" + address + ":" + console_port() + "/" + key + "/" + title,
+             "linked": linked ? (await os.read_file(f)).trim() : "", "linked_at": linked ? os.mtime_ms(f) : 0 }

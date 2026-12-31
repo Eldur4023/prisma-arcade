@@ -53,6 +53,10 @@
           <label class="row glass-only blur-only linux-only"><span data-i18n>Blur strength</span><input id="glass-blur-strength" type="range" min="1" max="15" step="1"></label>
           <h2 data-i18n>Emulators</h2>
           <label class="row"><span data-i18n>Open emulator games in fullscreen</span><input id="emu-fullscreen" type="checkbox" class="switch"></label>
+          <h2 data-i18n>Nintendo 3DS saves</h2>
+          <p class="muted" data-i18n>Keeps the saves of your console and those of the emulator in step, through the SaveSync app on the 3DS. While Prisma Arcade is open, it listens on your home network.</p>
+          <label class="row"><span data-i18n>Sync saves with the console</span><input id="console-on" type="checkbox" class="switch"></label>
+          <div id="console-info"></div>
           <h2 data-i18n>Prisma Arcade folder</h2>
           <p class="muted" data-i18n>Everything lives here: copied games and emulators, their settings and saves, the Wine prefix and the app's data (.prisma).
           To take it to another disk or machine, copy the whole folder and choose it here; paths are fixed on their own when you reopen.
@@ -169,6 +173,14 @@
   </form>
 </dialog>
 
+<dialog id="saves-dialog">
+  <h2 id="saves-title"></h2>
+  <p id="saves-state" role="status"></p>
+  <canvas id="saves-qr" role="img" data-i18n-title title="Code for the console's camera" hidden></canvas>
+  <p id="saves-how" class="muted"></p>
+  <div class="actions" id="saves-actions"></div>
+</dialog>
+
 <dialog id="update-dialog">
   <h2 data-i18n>A new version of Prisma Arcade is available</h2>
   <p class="muted" id="update-hint"></p>
@@ -182,6 +194,7 @@
 
 <div id="toast" hidden></div>
 <script src="/static/i18n.js"></script>
+<script src="/static/qrcode.js"></script>
 <script src="/static/main.js"></script>
 </body>
 </html>

@@ -126,7 +126,7 @@ function(add_lux_desktop_app name)
 
     set(_lux_main ${CMAKE_CURRENT_SOURCE_DIR}/vendor/lux/src/lux_script/main.cpp)
     set_source_files_properties(${_lux_main} PROPERTIES COMPILE_DEFINITIONS LUX_EMBEDDED)
-    add_executable(${name} src/runtime.cpp src/desktop_window.cpp ${_lux_main} ${_generated})
+    add_executable(${name} src/runtime.cpp src/desktop_window.cpp src/savetar.cpp ${_lux_main} ${_generated})
     target_compile_definitions(${name} PRIVATE LUXDESKTOP_APP_ID="${APP_ID}")
     _lux_desktop_link(${name})
 endfunction()

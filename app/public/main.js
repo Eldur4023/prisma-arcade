@@ -278,10 +278,111 @@ function renderGame(id) {
       <div class="panel"><h3>${t("DETAILS")}</h3><dl class="facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></div>
       <div class="panel"><h3>${t("ACTIVITY")}</h3>
         ${g.running ? `<p>${t("Running right now.")}</p>` : `<p class="muted">${esc(t("Last session: {when}", { when: when(g.lastplayed) }))}<br>${esc(t("Total time: {time}", { time: hours(g.playtime) }))}</p>`}
+        <div id="console-save"></div>
         ${err ? `<h3 style="margin-top:16px">${t("LAST ERROR")}</h3><p>${esc(err.message)}</p>${err.log ? `<pre class="log">${esc(err.log)}</pre>` : ""}` : ""}
       </div>
     </div>`;
   el.scrollTop = top;
+  if (g.platform === "Nintendo 3DS") renderConsoleSave(g);
+}
+
+// ── Partidas de la consola (console.lux) ──
+const CONSOLE_STATE = {
+  no_id: "This ROM can't be matched with the console: it's encrypted or has no title ID.",
+  no_emulator: "Only Azahar's saves can be synced with the console.",
+  none: "No save yet, here or on the console.",
+  empty: "There is a save from the console. Open the game once so that the emulator creates its own, then choose which one to keep.",
+  new: "Not stored for the console yet.",
+  same: "In step with the console's last upload.",
+  changed: "Played here since the last sync.",
+  newer: "Played on the console since the last sync.",
+  conflict: "This save and the console's are different. Choose which one to keep: the other one stays stored as an older version.",
+};
+async function renderConsoleSave(g) {
+  const r = await api(`/api/games/${g.id}/console`).catch(() => ({ state: "off" }));
+  const el = $("#console-save");
+  if (!el || view.name !== "game" || view.id !== g.id || !CONSOLE_STATE[r.state]) return;
+  const b = (side, label) => `<button class="btn" data-console="${g.id}" data-side="${side}">${esc(t(label))}</button> `;
+  el.innerHTML = `<h3 style="margin-top:16px">${t("CONSOLE SAVE")}</h3><p>${esc(t(CONSOLE_STATE[r.state]))}</p>`
+    + (g.running ? "" : r.state === "conflict" ? b("here", "Keep this computer's") + b("console", "Keep the console's")
+      : ["new", "changed", "newer"].includes(r.state) ? b("", "Sync now") : "");
+}
+// "Gestionar archivos de guardado": el QR que lee la cámara de la consola. Mientras está abierto se pregunta cada 2 s.
+const LINKED = {
+  same: "The console has read the code: both have the same save.",
+  up: "The console's save was newer: it has been brought here.",
+  down: "This computer's save was newer: the console has it now.",
+  choose: "Both were played and there is no telling which is newer: choose on the console.",
+};
+function drawQR(canvas, text) {
+  const qr = qrcode(0, "M");
+  qr.addData(text);
+  qr.make();
+  // Grande y con su margen blanco: la cámara de la 3DS es de 0,3 megapíxeles.
+  const n = qr.getModuleCount(), quiet = 4, cell = Math.floor(340 / (n + quiet * 2)), c = canvas.getContext("2d");
+  canvas.width = canvas.height = (n + quiet * 2) * cell;
+  c.fillStyle = "#fff";
+  c.fillRect(0, 0, canvas.width, canvas.height);
+  c.fillStyle = "#000";
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (qr.isDark(y, x)) c.fillRect((x + quiet) * cell, (y + quiet) * cell, cell, cell);
+}
+async function openSaves(g) {
+  const d = $("#saves-dialog"), canvas = $("#saves-qr"), how = $("#saves-how"), state = $("#saves-state"), actions = $("#saves-actions");
+  const buttons = (list) => {
+    actions.innerHTML = [...list, ["Close", () => d.close()]].map(([label], i) => `<button type="button" class="btn" data-b="${i}">${esc(t(label))}</button>`).join("");
+    actions.querySelectorAll("button").forEach((b, i) => (b.onclick = [...list, ["Close", () => d.close()]][i][1]));
+  };
+  const keep = async (side) => {
+    await api(`/api/games/${g.id}/console`, { keep: side }).catch((e) => toast(e.message, true));
+  };
+  $("#saves-title").textContent = t("Save files of {name}", { name: g.name });
+  canvas.hidden = true;
+  how.textContent = state.textContent = "";
+  buttons([]);
+  d.showModal();
+  const on = await api("/api/console").then((r) => r.on, () => false);
+  if (!on) {
+    how.textContent = t("Links a console on the same Wi-Fi: whichever save is newer replaces the other. While Prisma Arcade is open, it will listen on your home network.");
+    const yes = await new Promise((resolve) => {
+      buttons([["Link a console", () => resolve(true)]]);
+      d.addEventListener("close", () => resolve(false), { once: true });
+    });
+    if (!yes) return;
+    buttons([]);
+    try { await api("/api/console", { on: "1" }); } catch (e) { state.textContent = e.message; return; }
+    $("#console-on").checked = true;
+  }
+  let code = "", first = null, shown = "", late = 0;
+  while (d.open) {
+    let r;
+    try { r = await api(`/api/games/${g.id}/link`, {}); } catch (e) { r = { state: "", error: e.message }; }
+    if (!d.open) break;
+    if (r.code && r.code !== code) drawQR(canvas, (code = r.code));
+    canvas.hidden = !r.code;
+    how.textContent = r.code ? t("On the 3DS, open SaveSync, pick this game and point the camera at the code. If it can't connect, allow TCP port {port} in this computer's firewall.", { port: r.port }) : "";
+    if (r.linked_at !== undefined && first === null) first = r.linked_at;
+    const linked = r.linked_at > first ? t(LINKED[r.linked] || "") : "";
+    const text = r.error ? t(r.error) : r.state === "running" ? t("Close the game first.")
+      : r.state === "starting" ? (++late < 6 ? t("Starting") + "…" : t("Not listening yet. If this doesn't change, another program is using port {port}.", { port: r.port }))
+      : ["empty", "conflict"].includes(r.state) || !linked ? t(CONSOLE_STATE[r.state] || "") : linked;
+    if (text + r.state !== shown) {   // sin repintar los botones debajo del ratón
+      shown = text + r.state;
+      state.textContent = text;
+      buttons(r.state === "conflict" ? [["Keep this computer's", () => keep("here")], ["Keep the console's", () => keep("console")]] : []);
+    }
+    await new Promise((ok) => setTimeout(ok, 2000));
+  }
+  if (view.name === "game" && view.id === g.id) renderConsoleSave(g);
+}
+async function renderConsoleInfo() {
+  const r = await api("/api/console").catch(() => null);
+  if (!r) return;
+  $("#console-on").checked = r.on;
+  $("#console-info").innerHTML = !r.on ? "" : !r.running
+    ? `<p class="muted">${esc(t("Not listening yet. If this doesn't change, another program is using port {port}.", { port: r.port }))}</p>`
+    : `<p class="muted">${esc(t("In SaveSync's settings on the 3DS, type this address and key. If it can't connect, allow TCP port {port} in this computer's firewall.", { port: r.port }))}</p>
+      <dl class="facts"><dt>${t("Server")}</dt><dd>${esc(r.address || "?")}${r.port === "8790" ? "" : ":" + esc(r.port)}</dd><dt>${t("Key")}</dt><dd>${esc(r.key)}</dd></dl>`
+      + r.saves.map((x) => `<div class="row"><span>${esc(x.name)}</span><span class="muted">${esc(new Date(x.at * 1000).toLocaleString(LOCALE, { dateStyle: "medium", timeStyle: "short" }))} · ${esc(t("Versions: {n}", { n: x.versions }))}</span></div>`).join("");
 }
 
 // ── Emuladores ──
@@ -326,6 +427,7 @@ function render() {
   if (view.name === "home") renderHome();
   if (view.name === "game") renderGame(view.id);
   if (view.name === "emus") renderEmus();
+  if (view.name === "settings") renderConsoleInfo();
   const cur = copies.find((c) => c.copy_state === "copying");
   if (cur) {
     $("#status").textContent = t("Copying {name}… {pct} %", { name: cur.name, pct: cur.copy_total ? Math.min(100, Math.round((cur.copied / cur.copy_total) * 100)) : 0 });
@@ -393,6 +495,7 @@ function openMenu(id, x, y) {
     const r = await api(`/api/games/${id}/disc-prepare`, {}).catch((e) => (toast(e.message, true), null));
     if (r) toast(t("Ready: burn the contents of {dir}", { dir: r.dir }));
   }]);
+  if (g.platform === "Nintendo 3DS") items.push([t("Manage save files"), () => openSaves(g)]);
   if (g.kind === "rom") items.push([t("Configure emulator"), () => api(`/api/games/${id}/emulator`, {}).catch((e) => toast(e.message, true))]);
   items.push(["-"], [g.kind === "lutris" ? t("Hide from library") : t("Remove from library"), async () => {
     const copied = g.kind !== "lutris" && !g.disc_exe && g.copy_dest && g.copy_state !== "copying" && g.copy_state !== "queued";
@@ -435,7 +538,7 @@ function openMenu(id, x, y) {
 document.addEventListener("click", (e) => { if (!e.target.closest("#menu") && !e.target.closest("[data-menu]")) $("#menu").hidden = true; });
 
 document.addEventListener("click", async (e) => {
-  const el = e.target.closest("[data-trash],[data-trash-all],[data-keep],[data-retry],[data-play],[data-stop],[data-fav],[data-menu],[data-id],[data-act],[data-scroll],[data-group],[data-emu-open],[data-emu-edit],[data-emu-del],[data-flatpak]");
+  const el = e.target.closest("[data-trash],[data-trash-all],[data-keep],[data-retry],[data-play],[data-stop],[data-fav],[data-menu],[data-id],[data-act],[data-scroll],[data-group],[data-emu-open],[data-emu-edit],[data-emu-del],[data-flatpak],[data-console]");
   if (!el) return;
   const d = el.dataset;
   if (d.trash) {
@@ -474,6 +577,11 @@ document.addEventListener("click", async (e) => {
     if (!r.ok) return;
     await api(`/api/emulators/${d.emuDel}/delete`, { files: r.checked ? "1" : "" }).catch((err) => toast(err.message, true));
     load();
+  }
+  else if (d.console) {
+    el.disabled = true;
+    await api(`/api/games/${d.console}/console`, { keep: d.side }).catch((err) => toast(err.message, true));
+    renderConsoleSave(byId(+d.console));
   }
   else if (d.flatpak) installFlatpak(d.flatpak, el);
   else if (d.act === "add") openGameDialog(null);
@@ -514,6 +622,11 @@ $("#sgdb-save").onclick = async () => {
 };
 api("/api/emu-fullscreen").then((r) => ($("#emu-fullscreen").checked = r.on)).catch(() => {});
 $("#emu-fullscreen").onchange = (e) => api("/api/emu-fullscreen", { on: e.target.checked ? "1" : "0" }).catch((err) => toast(err.message, true));
+$("#console-on").onchange = async (e) => {
+  await api("/api/console", { on: e.target.checked ? "1" : "0" }).catch((err) => toast(err.message, true));
+  // El servidor arranca en un par de segundos.
+  for (const ms of [0, 3000, 3000]) { await new Promise((ok) => setTimeout(ok, ms)); await renderConsoleInfo(); }
+};
 $("#art-retry").onclick = async () => { await api("/api/art/retry-missing", {}); toast(t("Missing images will be searched for again")); };
 $("#open-lutris").onclick = () => api("/api/lutris/open", {});
 // Idioma: se guarda y se recarga la página entera (los textos fijos del HTML incluidos).

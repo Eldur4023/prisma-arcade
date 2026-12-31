@@ -12,6 +12,7 @@ import hash
 import json
 import time
 import encoding
+import savetar
 
 app:
     name      "Prisma Arcade"

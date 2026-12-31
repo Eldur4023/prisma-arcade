@@ -139,6 +139,8 @@ post endpoint("/api/games/:id/play", int id):
         require found != "" else { "error": "Insert the disc “" + str(g["name"]) + "”", "insert_disc": true }.status(409)
         g["exe"] = found
     require os.path_exists(str(g["exe"])) else { "error": "Not found: " + str(g["exe"]) }.status(422)
+    # Lo que se jugó en la consola, antes de empezar (console.lux).
+    await console_auto(g)
     Json c = await launch_command(g)
     require c["error"] == null else c.status(422)
     os.make_dir("data/logs")
@@ -197,6 +199,8 @@ every "1s":
             await sqlite.exec("delete from running where game_id = ?", int(r["game_id"]))
             state.incr("run_rev")
             await learn_gid(int(r["game_id"]))
+            for Json g in await sqlite.query("select * from games where id = ?", int(r["game_id"])):
+                await console_auto(g)
 
 # Avisos en tiempo real: un evento "run" cada vez que un juego arranca o termina (la página recarga entonces),
 # y "disc" al meter un disco de Prisma Arcade (disc.lux).

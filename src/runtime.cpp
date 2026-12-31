@@ -28,6 +28,7 @@
 #include <unistd.h>
 #endif
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <csignal>
@@ -388,6 +389,17 @@ int main(int argc, char** argv) {
     WSAStartup(MAKEWORD(2, 2), &wsa);   // refcounted: harmless if Lux's platform layer also calls it
     SetConsoleCtrlHandler(console_ctrl, TRUE);
 #endif
+    // --saves <file> <port>: the server for the 3DS's saves (app/console.lux starts it). A process of its own because it
+    // listens on the home network and the app's API must not. It ends when its stdin closes: when Prisma Arcade does.
+    if (argc > 3 && std::string(argv[1]) == "--saves") {
+        std::thread([] {
+            while (std::getchar() != EOF) {}
+            std::raise(SIGTERM);
+        }).detach();
+        static char s0[] = "lux", s1[] = "--no-watch", s2[] = "--port";
+        char* saves_argv[] = {s0, s1, s2, argv[3], argv[2], nullptr};
+        return lux_main(5, saves_argv);
+    }
     bool install = argc > 1 && std::string(argv[1]) == "--install-desktop";
     // --service [puerto]: el servidor de la app sin ventana (para systemd): sigue sincronizando y sirviendo su API
     // local con la ventana abierta o no. Puerto fijo (por defecto 7880), a diferencia de la ventana, que usa uno libre.

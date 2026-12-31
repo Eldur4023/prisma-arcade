@@ -151,6 +151,18 @@ fn string ps_serial(string platform, string exe):
     string s = parts[len(parts) - 1].split(";")[0].trim().upper().replace("_", "-").replace(".", "")
     return len(s) >= 9 and len(s) <= 12 and s.contains("-") ? s : ""
 
+# Dónde empieza la cabecera NCCH de un juego de 3DS dentro de su fichero (-1 si no se puede leer).
+fn int ncch_at(string exe, string ext):
+    if ext == ".cxi":
+        return 0
+    if ext != ".cia":
+        return await read_ascii(exe, 256, 4) == "NCSD" ? await read_u32(exe, 288) * 512 : -1
+    # CIA: cabecera, certificados, ticket y TMD (cada uno alineado a 64) y luego el primer contenido, que es
+    # el NCCH. Si viene cifrado (los de la eShop), su cabecera no se lee y queda sin id.
+    List<int> h = await read_u8s(exe, 0, 24)
+    int at = align64(le32(h, 0)) + align64(le32(h, 8)) + align64(le32(h, 12)) + align64(le32(h, 16))
+    return await read_ascii(exe, at + 256, 4) == "NCCH" ? at : -1
+
 # En Lux "/" da decimal; guardarlo en un int lo trunca: hay que hacerlo antes de multiplicar.
 fn int align64(int n):
     int blocks = (n + 63) / 64
@@ -192,18 +204,9 @@ fn string rom_gid(string platform, string exe):
         code = await read_ascii(exe, 172, 4)
         return len(code) == 4 ? "gba-" + code : ""
     if platform == "Nintendo 3DS" and (ext == ".3ds" or ext == ".cci" or ext == ".cxi" or ext == ".cia"):
-        int ncch = 0
-        if ext == ".cia":
-            # CIA: cabecera, certificados, ticket y TMD (cada uno alineado a 64) y luego el primer contenido, que es
-            # el NCCH. Si viene cifrado (los de la eShop), su cabecera no se lee y queda sin id.
-            List<int> h = await read_u8s(exe, 0, 24)
-            ncch = align64(le32(h, 0)) + align64(le32(h, 8)) + align64(le32(h, 12)) + align64(le32(h, 16))
-            if await read_ascii(exe, ncch + 256, 4) != "NCCH":
-                return ""
-        else if ext != ".cxi":
-            if await read_ascii(exe, 256, 4) != "NCSD":
-                return ""
-            ncch = await read_u32(exe, 288) * 512
+        int ncch = await ncch_at(exe, ext)
+        if ncch < 0:
+            return ""
         string pc = await read_ascii(exe, ncch + 336, 16)
         return pc.starts_with("CTR-") and len(pc) >= 10 ? "3ds-" + pc.slice(len(pc) - 4) : ""
     if platform == "Wii" or platform == "GameCube":

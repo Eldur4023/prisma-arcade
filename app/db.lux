@@ -97,6 +97,8 @@ on start:
         log.info("columna disc_exe ya presente")
     await sqlite.exec("create table if not exists settings(k text primary key, v text not null)")
     await sqlite.exec("create table if not exists running(game_id integer primary key, handle integer not null, started integer not null)")
+    # Partidas de la consola (console.lux): qué versión había en cada carpeta la última vez que coincidieron.
+    await sqlite.exec("create table if not exists console_synced(folder text primary key, version text not null, crc text not null)")
     # Los procesos de una ejecución anterior ya no tienen asa: su tiempo no se puede medir.
     await sqlite.exec("delete from running")
     # Una copia cortada por el cierre de la app vuelve a la cola (cp -a la rehace entera).

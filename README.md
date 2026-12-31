@@ -69,6 +69,29 @@ copy: nothing on the disc runs unless you added it); an unknown one opens "Add a
 images. With Prisma Arcade closed, a systemd user unit (`prisma-arcade-disc.path`, set up by `deploy/install.sh`) opens it
 when such a disc is mounted. On Windows, drives D: to Z: are checked while the app is open.
 
+## Nintendo 3DS saves
+
+Prisma Arcade keeps the saves of a real console and those of the emulator (Azahar) in step, through the SaveSync app on a 3DS
+with custom firmware. Right-click a 3DS game → **Manage save files** shows a QR code: on the console, on the same Wi-Fi, open
+SaveSync, pick the game and point the camera at it. Whichever save is newer replaces the other:
+
+- If only one side changed since the last sync, that one is the newer. If both did (or they never synced), the one played last.
+- When that can't be told (saves on cartridges have no date), you choose.
+- The save that is replaced is never lost: the console keeps it in `sdmc:/3ds/savesync/backups/`, this computer as a version.
+
+Settings → "Sync saves with the console" turns it on or off, and shows the address and key to type by hand instead. While Prisma Arcade is open it listens on TCP port 8790 of your home network (allow it in the firewall, for
+example `sudo ufw allow from 192.168.1.0/24 to any port 8790 proto tcp`); it is plain HTTP with a key, so don't open that
+port to the internet. The library's own API stays on this computer only.
+
+- Without the code, the console uploads and downloads when you ask it to. Prisma Arcade brings the console's save before launching a 3DS game and
+  stores yours when it ends. If both sides changed, nothing is touched and the game's page asks which one to keep.
+- Every version is kept in `.prisma/data/console-saves/`; none is ever deleted.
+- Games are matched by the title ID in the ROM (`.3ds`, `.cci`, `.cxi`, `.cia`, not encrypted). Open a game once in the emulator
+  before bringing its save from the console.
+- Other saves the console uploads (homebrew, ports) are stored too, but not converted: a port's save is not the PC game's.
+
+`python3 tests/console_test.py` tests all of it with `build/prisma-arcade`.
+
 ## Portable
 
 Everything lives in the library folder (`~/Games/Prisma Arcade` by default, changeable in Settings): copied games and

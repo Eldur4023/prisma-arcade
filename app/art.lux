@@ -142,6 +142,8 @@ fn string steam_appid(Json g):
             log.warn("art lutris.net: " + e.message)
     if appid == "":
         appid = await steam_search(str(g["name"]))
+    if appid == "" and str(g["kind"]) == "windows":
+        appid = await steam_by_exe(str(g["name"]), str(g["exe"]))
     return appid
 
 fn Json from_steam(Json g, List<string> need):
@@ -150,14 +152,22 @@ fn Json from_steam(Json g, List<string> need):
     if appid == "":
         return got
     string base = "https://shared.steamstatic.com/store_item_assets/steam/apps/" + appid + "/"
-    Json files = { "cover": "library_600x900_2x.jpg", "hero": "library_hero.jpg", "logo": "logo.png" }
+    Json files = { "cover": ["library_600x900_2x.jpg"], "hero": ["library_hero.jpg"], "logo": ["logo.png"] }
+    # Los juegos recientes llevan un código en la ruta de cada imagen, que solo sabe la API de la tienda.
+    string ask = json.stringify({ "ids": [{ "appid": int(appid) }], "context": { "language": "english", "country_code": "US" }, "data_request": { "include_assets": true } })
+    Json r = await fetch_json("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json=" + encoding.url_encode(ask), [])
+    if r != null and r["response"] != null and r["response"]["store_items"] != null:
+        for Json it in r["response"]["store_items"]:
+            Json a = it["assets"] == null ? {} : it["assets"]
+            files["cover"] = [str(a.get("library_capsule_2x", "")), str(a.get("library_capsule", ""))].concat(files["cover"])
+            files["hero"] = [str(a.get("library_hero_2x", "")), str(a.get("library_hero", ""))].concat(files["hero"])
+    # Muchos indies (Fear & Hunger) no tienen library_600x900, pero sí portrait.png (600x900).
+    files["cover"].add("portrait.png")
     for string kind in need:
-        string f = str(files[kind])
-        if await fetch_to(base + f, "data/art/" + str(g["id"]) + "-" + kind + os.path_ext(f), []):
-            got[kind] = "data/art/" + str(g["id"]) + "-" + kind + os.path_ext(f)
-        # Muchos indies (Fear & Hunger) no tienen library_600x900, pero sí portrait.png (600x900).
-        else if kind == "cover" and await fetch_to(base + "portrait.png", "data/art/" + str(g["id"]) + "-cover.png", []):
-            got[kind] = "data/art/" + str(g["id"]) + "-cover.png"
+        for string f in files[kind]:
+            string to = "data/art/" + str(g["id"]) + "-" + kind + os.path_ext(f)
+            if f != "" and got[kind] == null and await fetch_to(base + f, to, []):
+                got[kind] = to
     return got
 
 # Con una errata la tienda no devuelve nada: se reintenta con las dos primeras palabras y con la primera,
@@ -175,6 +185,18 @@ fn string steam_search(string name):
             for Json it in s["items"]:
                 if same_game(name, str(it["name"])):
                     return str(it["id"])
+    return ""
+
+# La tienda calla los juegos para adultos. El buscador de la comunidad no, pero a veces solo los conoce por su primer nombre,
+# que suele ser el del ejecutable (PUKEY_GODDESS_SHOT_TRICK.exe es "Drunken Goddess Reflux").
+fn string steam_by_exe(string name, string exe):
+    string file = os.path_basename(exe)
+    for string term in [name, file.slice(0, len(file) - len(os.path_ext(file)))]:
+        Json s = await fetch_json("https://steamcommunity.com/actions/SearchApps/" + encoding.url_encode(term), [])
+        if s != null:
+            for Json it in s:
+                if same_game(name, str(it["name"])):
+                    return str(it["appid"])
     return ""
 
 fn string libretro_repo(string platform):

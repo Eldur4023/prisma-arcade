@@ -2,8 +2,10 @@
 """python3 tests/console_test.py [build/prisma-arcade]: the 3DS saves, end to end, in a scratch home without a window.
 
 The console is this script speaking its HTTP; the emulator is a script called azahar that writes a save.
+With STARDEW_TEST="<port folder>|<its roundtrip_test binary>|<PC save folder>", a copy of that farm makes whole trips, with
+the game's own code (tests/roundtrip_test.cpp there) as the console.
 """
-import http.client, io, json, os, signal, socket, sqlite3, struct, subprocess, sys, tarfile, tempfile, time, urllib.parse, urllib.request
+import gzip, http.client, io, json, os, re, shutil, signal, socket, struct, subprocess, sys, tarfile, tempfile, time, urllib.parse, urllib.request
 from pathlib import Path
 
 EXE = str(Path(sys.argv[1] if len(sys.argv) > 1 else "build/prisma-arcade").resolve())
@@ -75,18 +77,19 @@ with tempfile.TemporaryDirectory() as tmp:
             return r.status, r.read()
 
         wait("Prisma Arcade", lambda: api("/api/meta"))
-        assert api("/api/console") == {"on": False}
-        with socket.socket() as s:                                   # off by default: nothing listens
-            assert s.connect_ex(("127.0.0.1", lan)) != 0
-        api("/api/console", {"on": "1"})
-        info = wait("the console's server", lambda: (r := api("/api/console"))["running"] and r)
-        key = info["key"]
-        assert len(key) == 8 and info["saves"] == []
+        def listening():
+            with socket.socket() as probe:
+                return probe.connect_ex(("127.0.0.1", lan)) == 0
+        assert not listening()                                       # nothing listens until a code is shown
 
         api("/api/emulators", {"exec": str(emu)})
         game = api("/api/games", {"name": "Tést game", "platform": "Nintendo 3DS", "exe": str(home / "game.cxi")})["id"]
-        state = lambda: api(f"/api/games/{game}/console")["state"]
-        sync = lambda keep="": api(f"/api/games/{game}/console", {"keep": keep})
+        link = lambda: api(f"/api/games/{game}/link", {})
+        state = lambda: link()["state"]
+        info = wait("the console's server", lambda: (r := link())["state"] != "starting" and r)
+        key = info["code"].split("/")[3]
+        assert len(key) == 8 and info["code"].endswith(f":{lan}/{key}/{ID}"), info
+        assert console("GET")[0] == 200
         folder = lib / "Emuladores/azahar/data/azahar-emu/sdmc/Nintendo 3DS" / ("0" * 32) / ("0" * 32) / "title/00040000/00123400/data/00000001"
         versions = lambda: [l.split("\t")[0] for l in console("GET", f"/{ID}")[1].decode().splitlines()]
 
@@ -97,41 +100,19 @@ with tempfile.TemporaryDirectory() as tmp:
             wait("the game to end", lambda: not next(g for g in api("/api/games") if g["id"] == game)["running"])
 
         assert state() == "none"
-        play(b"pc 1")                                                # first save: leaving the game stores it
-        wait("the upload", lambda: state() == "same")
+        play(b"pc 1")
+        assert state() == "same"
         one = versions()
         assert len(one) == 1
         got = tarfile.open(fileobj=io.BytesIO(console("GET", f"/{ID}/{one[0]}")[1]))
         assert got.extractfile("a.bin").read() == b"pc 1" and got.getmember("sub").isdir()
-
-        assert console("PUT", f"/{ID}?base={one[0]}", tar({"a.bin": b"3ds 2", "new.bin": b"x"}))[0] == 200
-        assert state() == "newer"
-        play(b"pc 3")                                                # playing brings the console's and leaves what was played
-        assert (home / "seen").read_bytes() == b"3ds 2" and not list(folder.parent.glob("*.prisma-*"))
-        wait("the upload", lambda: state() == "same")
-        assert len(versions()) == 3 and (folder / "new.bin").read_bytes() == b"x"
-
-        def both(pc, ctr):
-            (folder / "a.bin").write_bytes(pc)
-            assert console("PUT", f"/{ID}?base={versions()[0]}", tar({"a.bin": ctr}))[0] == 200
-            assert state() == "conflict"
-
-        both(b"pc 4", b"3ds 4")
-        sync()                                                       # nothing is decided on its own
-        assert state() == "conflict" and (folder / "a.bin").read_bytes() == b"pc 4"
-        sync("console")
-        assert state() == "same" and (folder / "a.bin").read_bytes() == b"3ds 4" and not (folder / "new.bin").exists()
-        stored = [tarfile.open(fileobj=io.BytesIO(console("GET", f"/{ID}/{v}")[1])).extractfile("a.bin").read() for v in versions()]
-        assert stored[:3] == [b"3ds 4", b"pc 4", b"3ds 4"], stored   # this computer's is kept as a version
-        both(b"pc 5", b"3ds 5")
-        sync("here")
-        assert state() == "same" and (folder / "a.bin").read_bytes() == b"pc 5"
+        (folder / "new.bin").write_bytes(b"x")
+        assert state() == "same"
 
         # The code: while it is shown, the newer save replaces the other without asking.
-        link = lambda: api(f"/api/games/{game}/link", {})
         shown = link()
         assert shown["state"] == "same" and shown["linked_at"] == 0 and shown["error"] == ""
-        assert shown["code"] == f"savesync://{info['address']}:{lan}/{key}/{ID}", shown
+        assert shown["code"] == info["code"], shown
         ages = lambda: [int(l.split("\t")[4]) for l in console("GET", f"/{ID}?age=1")[1].decode().splitlines()]
         def played(data, ago):
             (folder / "a.bin").write_bytes(data)
@@ -140,7 +121,7 @@ with tempfile.TemporaryDirectory() as tmp:
         def upload(data, ago):
             assert console("PUT", f"/{ID}?base={versions()[0]}&age={ago}", tar({"a.bin": data}))[0] == 200
         upload(b"3ds new", 30)                                       # only the console's changed
-        assert link()["state"] == "same" and (folder / "a.bin").read_bytes() == b"3ds new"
+        assert link()["state"] == "same" and (folder / "a.bin").read_bytes() == b"3ds new" and not (folder / "new.bin").exists()
         played(b"pc new", 500)                                       # only this one's, and it keeps its date
         assert link()["state"] == "same" and 500 <= ages()[0] < 530
         played(b"pc old", 9000)                                      # both, and the console's is the last one
@@ -156,22 +137,102 @@ with tempfile.TemporaryDirectory() as tmp:
         api(f"/api/games/{game}/play", {})
         assert link() == {"state": "running"}
         wait("the game to end", lambda: not next(g for g in api("/api/games") if g["id"] == game)["running"])
-        wait("the upload", lambda: state() == "same")
+        assert state() == "same"
 
-        (folder / "a.bin").write_bytes(b"pc 6")                      # played here only
-        assert state() == "changed"
-        assert [s["name"] for s in api("/api/console")["saves"]] == ["Tést game"]
         # A damaged version is never written over the emulator's save.
-        sync()
-        v = console("PUT", f"/{ID}?base={versions()[0]}", tar({"a.bin": b"3ds 7"}))[1].decode().split()[0]
-        stored = lib / f".prisma/data/console-saves/saves/{ID}/{v}.tar"
+        upload(b"3ds 7", 0)
+        stored = lib / f".prisma/data/console-saves/saves/{ID}/{versions()[0]}.tar"
         stored.write_bytes(stored.read_bytes()[:600])
-        try:
-            sync()
-            raise AssertionError("a damaged save was accepted")
-        except SystemExit as e:
-            assert "502" in str(e)
-        assert (folder / "a.bin").read_bytes() == b"pc 6"
+        assert link()["error"] and (folder / "a.bin").read_bytes() == b"pc end"
+
+        if os.environ.get("STARDEW_TEST"):
+            port, binary, original = os.environ["STARDEW_TEST"].split("|")
+            farm = Path(original).name
+            saves = home / "config/StardewValley/Saves"
+            shutil.copytree(original, saves / farm)
+            shutil.copytree(original, saves / "Other_1")
+            (saves / "Other_1" / farm).rename(saves / "Other_1/Other_1")
+            save = saves / farm / farm
+            untouched = save.read_bytes()
+            (home / "sv").write_text("#!/bin/sh\n")
+            (home / "sv").chmod(0o755)
+            sd = "sd-stardew3ds"
+            valley = api("/api/games", {"name": "Stardew Valley", "platform": "Linux", "exe": str(home / "sv")})["id"]
+            shown = lambda: api(f"/api/games/{valley}/link", {})
+            assert shown()["state"] == "setup" and shown()["code"] == ""
+            api("/api/stardew/port", {"dir": port})
+            now = lambda: {f["farm"]: f["state"] for f in shown()["farms"]}
+            assert now() == {farm: "new", "Other_1": "new"} and shown()["code"].endswith("/" + sd)
+            card, ages = {}, {}
+
+            def scan():
+                """What SaveSync does (native/jobs.cpp there)."""
+                global card
+                if card:
+                    out = io.BytesIO()
+                    with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as t:
+                        for name, data in sorted(card.items()):
+                            m = tarfile.TarInfo(name)
+                            m.size, m.mtime = len(data), ages.get(name, 0)
+                            t.addfile(m, io.BytesIO(data))
+                    assert console("PUT", f"/{sd}?force=1", out.getvalue())[0] == 200
+                assert console("POST", f"/{sd}/ask")[0] == 200
+                assert console("GET", f"/{sd}/answer")[0] == 404
+                r = shown()
+                word, version = console("GET", f"/{sd}/answer")[1].decode().rstrip("\n").split("\t")
+                assert r["linked"] == "farm_" + word and r["linked_at"] > 0
+                if version:
+                    with tarfile.open(fileobj=io.BytesIO(console("GET", f"/{sd}/{version}")[1])) as t:
+                        card = {m.name: t.extractfile(m).read() for m in t}
+                return word
+
+            def game_on_console(days):
+                """Starts the game, which takes import.txt in, and plays."""
+                w = Path(tempfile.mkdtemp(dir=tmp))
+                (w / "data").symlink_to(port + "/out/cia/3ds/stardew3ds/data")
+                for name in ("import.txt", "import.pcsave.gz"):
+                    (w / name).write_bytes(card.pop(name))
+                r = subprocess.run([binary, port + "/out/cia/3ds/stardew3ds/", str(w) + "/", str(days)], capture_output=True, text=True)
+                assert r.returncode == 0, r.stdout + r.stderr
+                card.update({p.name: p.read_bytes() for p in w.glob("save.sav*")})
+
+            assert scan() == "same" and not card                     # nothing travels without being asked for
+            api("/api/stardew/farm", {"farm": farm, "on": "1"})
+            assert scan() == "down" and sorted(card) == ["import.pcsave.gz", "import.txt"]
+            assert now() == {farm: "waiting", "Other_1": "new"} and gzip.decompress(card["import.pcsave.gz"]) == untouched == save.read_bytes()
+            sent = dict(card)
+            assert scan() == "same" and card == sent
+            game_on_console(0)
+            assert scan() == "same" and now()[farm] == "same" and save.read_bytes() == untouched
+            card = dict(sent)
+            game_on_console(3)
+            assert scan() == "up" and now()[farm] == "same"
+            back = save.read_bytes()
+            assert back != untouched and back.startswith(b"\xef\xbb\xbf<?xml")
+            kept = list((lib / ".prisma/data/console-saves/backups").glob(farm + "-*/" + farm))
+            assert len(kept) == 1 and kept[0].read_bytes() == untouched
+
+            money = re.search(rb"<money>(\d+)</money>", back)
+            save.write_bytes(back.replace(money[0], b"<money>%d</money>" % (int(money[1]) + 5), 1))
+            assert now()[farm] == "changed" and scan() == "down"
+            assert sorted(card) == ["import.pcsave.gz", "import.txt"]          # the old farm gave up its place
+            game_on_console(3)
+            save.write_bytes(save.read_bytes() + b"\n")              # both played: this computer's last
+            os.utime(save, (time.time() - 1000,) * 2)
+            ages["save.sav"] = 5000
+            base = dict(card)
+            assert scan() == "down" and gzip.decompress(card["import.pcsave.gz"]) == save.read_bytes()
+            card, ages["save.sav"] = base, 10                         # both played: the console's last
+            here = save.read_bytes()
+            assert scan() == "up" and save.read_bytes() != here
+            (home / "sv").write_text("#!/bin/sh\nsleep 3\n")        # not while it is open here
+            api(f"/api/games/{valley}/play", {})
+            assert scan() == "open"
+            wait("the game to end", lambda: not next(g for g in api("/api/games") if g["id"] == valley)["running"])
+            card = {"save.sav": b"junk", "save.sav.info": b"x"}       # started on the 3DS: stays there
+            assert scan() == "same" and card["save.sav"] == b"junk"
+            assert not list((lib / ".prisma").rglob("tmp-stardew-*"))
+            print("stardew: ok")
 
         app.send_signal(signal.SIGKILL)                              # however it ends, the server goes with it
         app.wait()

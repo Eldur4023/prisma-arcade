@@ -1,0 +1,294 @@
+# stardew.lux — las granjas de Stardew Valley de este equipo y las del port de 3DS (console.lux tiene el QR).
+#
+# La consola sube su partida entera y espera. Aquí se mira granja a granja quién ha jugado: lo de la 3DS se pasa a la partida
+# de PC de la que salió, y lo de aquí se le manda en import<n>.txt, que el juego convierte en granja al arrancar.
+# Convierten los programas del propio port (tools/saveimport.py y tools/saveexport.py), que vive en la carpeta elegida.
+# Junto a cada save<n>.sav que vino del PC, la consola guarda esa partida de PC (.pcsave.gz), la granja como llegó
+# (.base.txt) y como está ahora (.pc.txt).
+
+fn string stardew_id():
+    return "sd-stardew3ds"
+
+# shortcut: solo Linux (los conversores usan python3 y enlaces); hacerlo en Windows si alguien usa allí el port.
+fn bool is_stardew(Json g):
+    return not is_win() and str(g["name"]).lower().contains("stardew valley")
+
+fn string farms_dir(Json g):
+    if str(g["kind"]) == "windows":
+        string users = (str(g["prefix"]) != "" ? str(g["prefix"]) : await games_dir() + "/Wine") + "/drive_c/users"
+        if os.is_dir(users):
+            for string u in os.list_dir(users):
+                string d = users + "/" + u + "/AppData/Roaming/StardewValley/Saves"
+                if os.is_dir(d):
+                    return d
+        return users + "/steamuser/AppData/Roaming/StardewValley/Saves"
+    return os.getenv("XDG_CONFIG_HOME", home() + "/.config") + "/StardewValley/Saves"
+
+fn bool port_ok(string port):
+    return port != "" and os.is_file(port + "/tools/saveexport.py") and os.is_dir(port + "/out/cia/3ds/stardew3ds/data")
+
+fn string between(string s, string a, string b):
+    int from = s.index_of(a)
+    if from < 0:
+        return ""
+    string rest = s.slice(from + len(a), from + len(a) + 200)
+    int to = rest.index_of(b)
+    return to < 0 ? "" : rest.slice(0, to)
+
+# El nombre de la partida de PC dentro de un .pcsave.gz (va en su cabecera).
+fn string origin(string gz):
+    string rest = gz.slice(10, 300)
+    int end = rest.index_of("\0")
+    string name = end < 1 ? "" : os.path_basename(rest.slice(0, end))
+    return name == "." or name == ".." ? "" : name
+
+fn string slot_name(int n):
+    return n == 1 ? "save.sav" : "save" + str(n) + ".sav"
+
+fn string import_name(int n):
+    return n == 1 ? "import" : "import" + str(n)
+
+# La última granja de la 3DS que salió de esta de PC; 0 si no hay.
+fn int slot_of(string farm, Json files):
+    int found = 0
+    for int n in range(1, 13):
+        string s = slot_name(n)
+        if files.has(s) and files.has(s + ".pcsave.gz") and files.has(s + ".base.txt") and files.has(s + ".pc.txt"):
+            if origin(str(files[s + ".pcsave.gz"])) == farm:
+                found = n
+    return found
+
+# La que espera a que se abra el juego en la consola; 0 si no hay.
+fn int import_of(string farm, Json files):
+    for int n in range(1, 13):
+        string f = import_name(n) + ".pcsave.gz"
+        if files.has(f) and files.has(import_name(n) + ".txt") and origin(str(files[f])) == farm:
+            return n
+    return 0
+
+# new (solo aquí), console (solo en la 3DS), waiting (enviada: falta abrir el juego allí), same, changed (jugada aquí),
+# newer (jugada en la 3DS), conflict (las dos)
+fn string farm_state(string dir, string farm, Json files):
+    string file = dir + "/" + farm + "/" + farm
+    string pc = os.is_file(file) ? hash.sha256(await os.read_file(file)) : ""
+    int waiting = import_of(farm, files)
+    if waiting > 0 and pc != "":
+        return hash.sha256(gzip.decompress(str(files[import_name(waiting) + ".pcsave.gz"]))) == pc ? "waiting" : "changed"
+    int n = slot_of(farm, files)
+    if n == 0:
+        return "new"
+    if pc == "":
+        return "console"
+    string s = slot_name(n)
+    string now = hash.sha256(str(files[s + ".pc.txt"]))
+    string first = hash.sha256(gzip.decompress(str(files[s + ".pcsave.gz"])))
+    bool untouched = files[s + ".base.txt"] == files[s + ".pc.txt"]
+    List<Json> synced = await sqlite.query("select version, crc from console_synced where folder = ?", dir + "/" + farm)
+    bool pc_known = pc == first or (len(synced) > 0 and pc == synced[0]["crc"])
+    bool console_known = untouched or (len(synced) > 0 and now == synced[0]["version"])
+    if (pc == first and untouched) or (len(synced) > 0 and pc == synced[0]["crc"] and now == synced[0]["version"]):
+        return "same"
+    if not pc_known and not console_known:
+        return "conflict"
+    return untouched or not pc_known ? "changed" : "newer"
+
+fn List<string> farm_names(string dir, Json files):
+    List<string> out = []
+    if os.is_dir(dir):
+        for string f in os.list_dir(dir):
+            if os.is_file(dir + "/" + f + "/" + f):
+                out.add(f)
+    for int n in range(1, 13):
+        string f = slot_name(n) + ".pcsave.gz"
+        string farm = files.has(f) ? origin(str(files[f])) : ""
+        if farm != "" and not out.contains(farm) and slot_of(farm, files) > 0:
+            out.add(farm)
+    return out
+
+# { error, version, files, ages }: lo último de la consola.
+fn Json stardew_latest():
+    List<string> all = console_versions(stardew_id())
+    if len(all) == 0:
+        return { "error": "", "version": "", "files": {}, "ages": {} }
+    string tar = await os.read_file(console_dir() + "/saves/" + stardew_id() + "/" + all[0] + ".tar")
+    if not all[0].ends_with("-" + savetar.checksum(tar)):
+        return { "error": "The stored save is damaged. Nothing was changed.", "version": "", "files": {}, "ages": {} }
+    return { "error": "", "version": all[0], "files": savetar.unpack(tar), "ages": savetar.ages(tar) }
+
+# Las granjas para la página. Las que están en un solo lado no viajan hasta que se pide (ajuste "farm:<nombre>", para una vez).
+fn List<Json> farm_rows(string dir):
+    Json files = (await stardew_latest())["files"]
+    List<Json> rows = []
+    for string farm in farm_names(dir, files):
+        string info = dir + "/" + farm + "/SaveGameInfo"
+        string x = os.is_file(info) ? await os.read_file(info) : ""
+        rows.add({ "farm": farm, "name": x == "" ? farm : between(x, "<name>", "<") + " · " + between(x, "<farmName>", "<"),
+                   "state": await farm_state(dir, farm, files), "on": await setting("farm:" + farm) == "1" })
+    return rows
+
+fn bool stardew_open(int id):
+    List<Json> busy = await sqlite.query("select 1 from running where game_id = ?", id)
+    return len(busy) > 0 or int((await os.run("pgrep", ["-x", "Stardew Valley|StardewModdingA|StardewValley.*"]))["status"]) == 0
+
+# Devuelve "" o el error.
+fn string converted(string port, string tool, List<string> args):
+    List<string> all = ["-B", port + "/tools/" + tool]
+    Json r = await os.run("python3", all.concat(args), { "timeout_ms": 60000 })
+    return int(r["status"]) == 0 ? "" : tool + ": " + str(r["stderr"]).trim()
+
+fn string work_dir():
+    string dir = os.path_abs("data/tmp-stardew-" + hash.random_hex(8))
+    os.make_dir(dir)
+    return dir
+
+# Pone la granja de aquí en `files` para que la consola la recoja. Devuelve "", "full" o el error.
+fn string farm_to_console(string port, string dir, string farm, Json files):
+    # La que tenía la 3DS le deja el sitio: lo que se jugó allí ya está aquí, o es más antiguo. Su versión sigue guardada.
+    List<string> gone = []
+    for int n in range(1, 13):
+        string s = slot_name(n)
+        if files.has(s) and files.has(s + ".pcsave.gz") and origin(str(files[s + ".pcsave.gz"])) == farm:
+            for string f in files.keys():
+                if f == s or (f.starts_with(s + ".") and not f.ends_with(".deleted")):
+                    gone.add(f)
+    int old = import_of(farm, files)
+    int slot = old
+    int used = 0
+    for int n in range(1, 13):
+        used = used + (files.has(slot_name(n)) and not gone.contains(slot_name(n)) ? 1 : 0)
+        used = used + (n != old and files.has(import_name(n) + ".txt") ? 1 : 0)
+        if slot == 0 and not files.has(import_name(n) + ".txt"):
+            slot = n
+    if used >= 12 or slot == 0:
+        return "full"
+    string work = work_dir()
+    string err = ""
+    try:
+        await os.run("ln", ["-s", port + "/out/cia/3ds/stardew3ds/data", work + "/data"])
+        err = await converted(port, "saveimport.py", [dir + "/" + farm + "/" + farm, work])
+        if err == "":
+            string txt = await os.read_file(work + "/import.txt")
+            string gz = await os.read_file(work + "/import.pcsave.gz")
+            for string f in gone:
+                files.remove(f)
+            files[import_name(slot) + ".txt"] = txt
+            files[import_name(slot) + ".pcsave.gz"] = gz
+    catch e:
+        err = e.message
+    os.remove_dir(work, true)
+    return err
+
+# Devuelve "" o el error.
+fn string farm_to_pc(string port, string dir, string farm, Json files):
+    int n = slot_of(farm, files)
+    string s = slot_name(n)
+    string work = work_dir()
+    string err = ""
+    try:
+        os.make_dir(work + "/card")
+        for string ext in ["", ".pcsave.gz", ".base.txt", ".pc.txt"]:
+            savetar.store(work + "/card/" + s + ext, str(files[s + ext]))
+        err = await converted(port, "saveexport.py", [work + "/card", port + "/out/cia/3ds/stardew3ds", work + "/out", str(n)])
+        if err == "":
+            string made = work + "/out/" + farm + "/"
+            string save = await os.read_file(made + farm)
+            string info = await os.read_file(made + "SaveGameInfo")
+            string folder = dir + "/" + farm
+            if os.is_dir(folder):
+                string kept = console_dir() + "/backups/" + farm + "-" + time.format(time.now(), "%Y%m%d-%H%M%S")
+                os.make_dir(kept)
+                for string f in os.list_dir(folder):
+                    if os.is_file(folder + "/" + f):
+                        await os.copy_file(folder + "/" + f, kept + "/" + f, true)
+            os.make_dir(folder)
+            savetar.store(folder + "/" + farm, save)
+            savetar.store(folder + "/SaveGameInfo", info)
+            await console_mark(folder, hash.sha256(str(files[s + ".pc.txt"])), hash.sha256(save))
+    catch e:
+        err = e.message
+    os.remove_dir(work, true)
+    return err
+
+fn string failed(string why):
+    log.error("stardew: " + why)
+    return "failed\t"
+
+# Lo que se contesta a la consola: qué ha pasado y qué versión le toca.
+fn string stardew_answer(Json g, string port, string dir):
+    Json last = await stardew_latest()
+    if last["error"] != "":
+        return failed(str(last["error"]))
+    string same = "\t" + str(last["version"])
+    if await stardew_open(int(g["id"])):
+        return "open" + same
+    if not port_ok(port):
+        return "setup" + same
+    Json files = last["files"]
+    bool up = false
+    List<string> asked = []
+    bool down = false
+    for string farm in farm_names(dir, files):
+        string now = await farm_state(dir, farm, files)
+        bool wanted = await setting("farm:" + farm) == "1"
+        if now == "conflict":
+            # Las dos: la que se jugó más tarde.
+            string s = slot_name(slot_of(farm, files))
+            int here = time.now_seconds() - int(os.mtime_ms(dir + "/" + farm + "/" + farm) / 1000)
+            now = here < int(last["ages"][s]) ? "changed" : "newer"
+        if now == "newer" or (now == "console" and wanted):
+            string err = await farm_to_pc(port, dir, farm, files)
+            if err != "":
+                return failed(err)
+            up = true
+        else if now == "changed" or (now == "new" and wanted):
+            string err = await farm_to_console(port, dir, farm, files)
+            if err != "":
+                return err == "full" ? "full" + same : failed(err)
+            down = true
+        if wanted:
+            asked.add("farm:" + farm)
+    string version = str(last["version"])
+    if down:
+        Json sent = await console_put(stardew_id(), str(g["name"]), version, savetar.bundle(files), 0)
+        if sent["error"] != "":
+            return failed(str(sent["error"]))
+        version = str(sent["version"])
+    # Pedido y hecho: si luego se borra en un lado, no vuelve sola.
+    for string k in asked:
+        await sqlite.exec("delete from settings where k = ?", k)
+    return (up and down ? "both" : up ? "up" : down ? "down" : "same") + "\t" + version
+
+# Una vuelta de la página que enseña el QR: si la consola ha preguntado, se le contesta.
+fn Json stardew_link(Json g, string open):
+    string port = await setting("stardew_port")
+    string dir = await farms_dir(g)
+    string at = console_dir() + "/saves/" + stardew_id()
+    string ask = at + "/ask.txt"
+    string answer = at + "/answer.txt"
+    if os.is_file(ask) and not os.is_file(answer) and state.incr("stardew_busy") == 1:
+        string asked = await os.read_file(ask)
+        string said = ""
+        try:
+            said = await stardew_answer(g, port, dir)
+        catch e:
+            said = failed(e.message)
+        # Si entretanto ha vuelto a preguntar, se le contesta en la vuelta siguiente.
+        if await os.read_file(ask) == asked:
+            savetar.store(answer, said + "\n")
+        state.set("stardew_busy", 0)
+    bool linked = os.is_file(answer)
+    return { "state": port_ok(port) ? "farms" : "setup", "error": "", "port": console_port(), "farms": port_ok(port) ? await farm_rows(dir) : [],
+             "code": open == "" or not port_ok(port) ? "" : open + stardew_id(),
+             "linked": linked ? "farm_" + (await os.read_file(answer)).split("\t")[0] : "", "linked_at": linked ? os.mtime_ms(answer) : 0 }
+
+post endpoint("/api/stardew/port"):
+    require api_ok() else status(401)
+    string dir = form("dir", "").trim()
+    require port_ok(dir) else { "error": "That is not the folder of the Stardew port, or its files have not been converted yet." }.status(422)
+    await sqlite.exec("insert into settings(k, v) values('stardew_port', ?) on conflict(k) do update set v = excluded.v", dir)
+    return status(204)
+
+post endpoint("/api/stardew/farm"):
+    require api_ok() else status(401)
+    await sqlite.exec("insert into settings(k, v) values(?, ?) on conflict(k) do update set v = excluded.v", "farm:" + form("farm", ""), form("on", "") == "1" ? "1" : "0")
+    return status(204)

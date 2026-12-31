@@ -21,6 +21,7 @@ namespace {
 struct File {
     std::string path;   // relative, '/' separators, UTF-8; a folder ends in '/'
     std::string data;
+    long long   age = 0;   // the date of the .tar holds how many seconds ago the console wrote it
 };
 using Files = std::vector<File>;
 
@@ -116,6 +117,7 @@ bool untar(const std::string& data, Files& out) {
         if ((type != '0' && type != 0 && type != '5') || (type == '5' && size) || (type != '5' && slash) || !safe_path(f.path)) return false;
         at += 512;
         if (size > data.size() - at) return false;
+        f.age = std::strtoll(text(136, 12).c_str(), nullptr, 8);
         f.data = data.substr(at, size);
         at += (size + 511) / 512 * 512;
         out.push_back(std::move(f));
@@ -153,6 +155,36 @@ bool open_tar(const Value& v, Files& files, std::string& error) {
 Value fn_checksum(NativeCtx&, std::vector<Value>& a, std::string& error) {
     Files files;
     return open_tar(a[0], files, error) ? Value::str(checksum(files)) : Value::null();
+}
+
+// {path: content}; a folder ends in '/'.
+Value fn_unpack(NativeCtx&, std::vector<Value>& a, std::string& error) {
+    Files files;
+    if (!open_tar(a[0], files, error)) return Value::null();
+    Value::Dict d;
+    for (auto& f : files) d[f.path] = Value::str(std::move(f.data));
+    return Value::dict(std::move(d));
+}
+
+// {path: seconds since the console wrote it}
+Value fn_ages(NativeCtx&, std::vector<Value>& a, std::string& error) {
+    Files files;
+    if (!open_tar(a[0], files, error)) return Value::null();
+    Value::Dict d;
+    for (auto& f : files) d[f.path] = Value::integer(f.age);
+    return Value::dict(std::move(d));
+}
+
+Value fn_bundle(NativeCtx&, std::vector<Value>& a, std::string& error) {
+    Files files;
+    for (const auto& [path, data] : a[0].as_dict()) {
+        if (!safe_path(path) || !data.is_str()) { error = "bad file " + path; return Value::null(); }
+        files.push_back({path, data.as_str()});
+    }
+    sort_files(files);
+    std::string out;
+    if (!tar(files, out)) { error = "a file name is too long"; return Value::null(); }
+    return Value::str(std::move(out));
 }
 
 // Not async: a caller that holds a lock must not be suspended here.
@@ -249,6 +281,9 @@ LUX_MODULE(savetar, {
     {"age", "s>i", fn_age},
     {"pack", "s>s", fn_pack},
     {"replace", "ss", fn_replace},
+    {"unpack", "s>d", fn_unpack},
+    {"bundle", "d>s", fn_bundle},   // the opposite
+    {"ages", "s>d", fn_ages},
 })
 
 } // namespace lux_script

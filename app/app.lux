@@ -13,6 +13,7 @@ import json
 import time
 import encoding
 import savetar
+import gzip
 
 app:
     name      "Prisma Arcade"

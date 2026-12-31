@@ -209,6 +209,7 @@ dialog fieldset { border: 1px solid rgba(255,255,255,.1); border-radius: 4px; ma
 .pick { display: flex; gap: 6px; }
 .pick input { flex: 1; min-width: 0; }
 #saves-qr { display: block; max-height: 52vh; image-rendering: pixelated; margin: 0 auto 14px; border-radius: 6px; }
+#saves-farms label { flex-direction: row; margin-bottom: 8px; font-size: 14px; color: var(--text); }
 #saves-qr[hidden] { display: none; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .error { color: #ff8a80; font-size: 13px; min-height: 1em; margin: 4px 0; white-space: pre-wrap; }

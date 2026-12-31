@@ -1,11 +1,9 @@
-# console.lux — las partidas de la Nintendo 3DS, sincronizadas con las del emulador.
+# console.lux — las partidas de una Nintendo 3DS y las de este equipo, al día, sin nada en medio.
 #
-# La consola lleva la app SaveSync, que sube y baja partidas por HTTP. Con la opción activada (Ajustes), un segundo
-# proceso de Prisma Arcade (`--saves`, con console-server.app) escucha en la red de casa mientras Prisma Arcade está abierto
-# y guarda todas las versiones en data/console-saves/saves/<title id>/. Aquí se arranca ese proceso y se compara cada
-# juego de 3DS de la biblioteca con la última versión: al jugar se trae lo de la consola y al salir se deja lo jugado.
-# Si han cambiado los dos lados no se toca nada: se elige en la página del juego. Las versiones viejas nunca se borran.
-# "Gestionar archivos de guardado" enseña un QR que la consola lee con su cámara: entonces sí se queda sola la más nueva.
+# "Gestionar archivos de guardado" enseña un QR; la app SaveSync de la consola lo lee con la cámara y se queda la partida
+# más nueva en los dos lados. Solo mientras el QR está en pantalla, un segundo proceso (`--saves`, con console-server.app)
+# escucha en la red de casa, con una clave nueva cada vez. Guarda todas las versiones en
+# data/console-saves/saves/<title id>/ y nunca borra ninguna. stardew.lux: el port de Stardew Valley, que hay que convertir.
 
 fn string console_dir():
     return os.path_abs("data/console-saves")
@@ -16,7 +14,7 @@ fn string console_port():
 # ── El servidor ──
 
 every "2s":
-    bool wanted = await setting("console_saves") == "1"
+    bool wanted = time.now_seconds() < int(state.get("console_until", 0))
     int h = int(state.get("console_server", 0))
     if h != 0 and (not wanted or not proc.alive(h)):
         # Al cerrar el asa se cierra su entrada estándar, y con ella el proceso termina.
@@ -29,6 +27,9 @@ every "2s":
     state.set("console_retry", time.now_seconds() + 15)
     os.make_dir(console_dir())
     os.make_dir("data/logs")
+    # Una clave por QR: la del anterior ya no abre nada.
+    if os.is_file(console_dir() + "/key.txt"):
+        os.remove_file(console_dir() + "/key.txt")
     Json env = { "SAVESYNC_DATA": console_dir(), "SAVESYNC_ZONE": await local_zone() }
     state.set("console_server", proc.start(os.getenv("PRISMA_EXE", ""), ["--saves", os.path_abs("console-server.app"), console_port()],
         { "stdin": "pipe", "stdout": "null", "stderr": os.path_abs("data/logs/console-server.log"), "env": env }))
@@ -222,54 +223,17 @@ fn string console_run(Json g, string keep):
         log.warn("console save of " + str(g["name"]) + ": " + err)
     return err
 
-# Al empezar y al terminar un juego. Un fallo no impide jugar: la página del juego dice cómo ha quedado.
-fn void console_auto(Json g):
-    if str(g["platform"]) == "Nintendo 3DS" and await setting("console_saves") == "1":
-        await console_run(g, "")
-        state.incr("run_rev")
-
 # ── API ──
-
-get endpoint("/api/console"):
-    require api_ok() else status(401)
-    if await setting("console_saves") != "1":
-        return { "on": false }
-    List<Json> saves = []
-    string root = console_dir() + "/saves"
-    if os.is_dir(root):
-        for string id in os.list_dir(root):
-            List<string> all = console_versions(id)
-            if len(all) > 0:
-                string f = root + "/" + id + "/" + all[0] + ".tar"
-                string title = root + "/" + id + "/title.txt"
-                saves.add({ "id": id, "name": os.is_file(title) ? (await os.read_file(title)).trim() : id, "versions": len(all),
-                            "at": int(os.mtime_ms(f) / 1000), "size": os.file_size(f) })
-    # Hasta que el servidor arranca por primera vez no hay ni clave.
-    Json r = await console_key() == "" ? { "code": 0 } : await console_ask([], "")
-    return { "on": true, "running": int(r["code"]) == 200, "address": await lan_address(), "port": console_port(), "key": await console_key(), "saves": saves }
-
-post endpoint("/api/console"):
-    require api_ok() else status(401)
-    await sqlite.exec("insert into settings(k, v) values('console_saves', ?) on conflict(k) do update set v = excluded.v", form("on", "") == "1" ? "1" : "0")
-    state.set("console_retry", 0)
-    return status(204)
 
 fn Json console_game(int id):
     List<Json> rows = await sqlite.query("select * from games where id = ?", id)
-    require len(rows) > 0 and str(rows[0]["platform"]) == "Nintendo 3DS" else status(404)
+    require len(rows) > 0 and (str(rows[0]["platform"]) == "Nintendo 3DS" or is_stardew(rows[0])) else status(404)
     return rows[0]
-
-get endpoint("/api/games/:id/console", int id):
-    require api_ok() else status(401)
-    Json g = await console_game(id)
-    if await setting("console_saves") != "1":
-        return { "state": "off" }
-    return { "state": (await console_look(g))["state"] }
 
 post endpoint("/api/games/:id/console", int id):
     require api_ok() else status(401)
     Json g = await console_game(id)
-    require await setting("console_saves") == "1" else status(400)
+    require not is_stardew(g) else status(400)
     List<Json> busy = await sqlite.query("select 1 from running where game_id = ?", id)
     require len(busy) == 0 else { "error": "Close the game first." }.status(409)
     string err = await console_run(g, form("keep", ""))
@@ -281,20 +245,26 @@ post endpoint("/api/games/:id/console", int id):
 post endpoint("/api/games/:id/link", int id):
     require api_ok() else status(401)
     Json g = await console_game(id)
-    require await setting("console_saves") == "1" else status(400)
+    if time.now_seconds() >= int(state.get("console_until", 0)):
+        state.set("console_retry", 0)
+    # El servidor sigue mientras la página pregunte.
+    state.set("console_until", time.now_seconds() + 15)
     string key = await console_key()
     Json r = key == "" ? { "code": 0 } : await console_ask([], "")
     if int(r["code"]) != 200:
         return { "state": "starting", "port": console_port() }
+    string address = await lan_address()
+    string open = address == "" ? "" : "savesync://" + address + ":" + console_port() + "/" + key + "/"
+    if is_stardew(g):
+        return await stardew_link(g, open)
     List<Json> busy = await sqlite.query("select 1 from running where game_id = ?", id)
     if len(busy) > 0:
         return { "state": "running" }
     string err = await console_run(g, "newest")
     Json o = await console_look(g)
     string title = str(o["id"])
-    string address = await lan_address()
     string f = console_dir() + "/saves/" + title + "/linked.txt"
     bool linked = title != "" and os.is_file(f)
-    return { "state": o["state"], "error": err, "port": console_port(), "address": address,
-             "code": title == "" or address == "" or o["state"] == "no_emulator" ? "" : "savesync://" + address + ":" + console_port() + "/" + key + "/" + title,
+    return { "state": o["state"], "error": err, "port": console_port(), 
+             "code": title == "" or open == "" or o["state"] == "no_emulator" ? "" : open + title,
              "linked": linked ? (await os.read_file(f)).trim() : "", "linked_at": linked ? os.mtime_ms(f) : 0 }

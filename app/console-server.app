@@ -1,7 +1,7 @@
 # The server the 3DS talks to: keeps every version of the saves that the SaveSync app uploads.
 # Not a .lux file on purpose: Prisma Arcade's own app compiles every .lux of this folder, and this one is another
 # program, on the home network, that a second process runs (`prisma-arcade --saves`, see console.lux and src/runtime.cpp).
-# Same protocol as SaveSync's own server (server/app/app.lux there): keep them in step.
+# The other end is SaveSync on the console (native/jobs.cpp there).
 #
 # $SAVESYNC_DATA/key.txt                          the key to type in the console
 # $SAVESYNC_DATA/saves/<id>/title.txt             the game's name
@@ -14,6 +14,8 @@
 #   GET /v1/saves/<id>                              version, bytes, checksum, date; the newest first
 #       ?age=1 adds how many seconds ago it was played (or uploaded, if the app didn't say).
 #   POST /v1/saves/<id>/linked?result=<same|up|down|choose>   what the console did after reading the code: saves/<id>/linked.txt
+#   POST /v1/saves/<id>/ask, then GET /v1/saves/<id>/answer until it isn't a 404   for a port's save, which the PC converts:
+#       <same|up|down|both, or an error> TAB <the version the console should have>
 #   GET /v1/saves/<id>/<version>                    the .tar
 #   PUT /v1/saves/<id>?name=<name>&base=<version>   body: a .tar. Answers version, checksum.
 #       409 if the latest version isn't <base> (somebody else uploaded meanwhile), unless &force=1.
@@ -109,6 +111,22 @@ group("/v1/saves"):
         string dir = folder(id)
         require versions(dir).contains(version) else status(404)
         return send_file(dir + "/" + version + ".tar").header("Content-Type", "application/x-tar")
+
+    # A port's save has to be converted on the PC: the console uploads it, asks, and waits for the answer (stardew.lux).
+    post endpoint("/:id/ask", string id):
+        check_key()
+        string dir = folder(id)
+        os.make_dir(dir)
+        if os.is_file(dir + "/answer.txt"):
+            os.remove_file(dir + "/answer.txt")
+        savetar.store(dir + "/ask.txt", hash.random_hex(8))
+        return text("ok\n")
+
+    get endpoint("/:id/answer", string id):
+        check_key()
+        string file = folder(id) + "/answer.txt"
+        require os.is_file(file) else status(404)
+        return text(await os.read_file(file))
 
     post endpoint("/:id/linked", string id, string result):
         check_key()

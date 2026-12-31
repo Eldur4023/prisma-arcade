@@ -71,26 +71,23 @@ when such a disc is mounted. On Windows, drives D: to Z: are checked while the a
 
 ## Nintendo 3DS saves
 
-Prisma Arcade keeps the saves of a real console and those of the emulator (Azahar) in step, through the SaveSync app on a 3DS
-with custom firmware. Right-click a 3DS game → **Manage save files** shows a QR code: on the console, on the same Wi-Fi, open
-SaveSync, pick the game and point the camera at it. Whichever save is newer replaces the other:
+Right-click a 3DS game, or Stardew Valley → **Manage save files** shows a QR code. On a 3DS with custom firmware, on the same
+Wi-Fi, open the SaveSync app, pick the game and point the camera at it: whichever save is newer replaces the other. There is
+nothing in between: the console talks to this computer, which listens (TCP port 8790) only while the code is on the screen, with
+a new key each time. If a firewall is on, allow that port from your network, for example
+`sudo ufw allow from 192.168.1.0/24 to any port 8790 proto tcp`.
 
-- If only one side changed since the last sync, that one is the newer. If both did (or they never synced), the one played last.
-- When that can't be told (saves on cartridges have no date), you choose.
-- The save that is replaced is never lost: the console keeps it in `sdmc:/3ds/savesync/backups/`, this computer as a version.
+- If only one side changed since the last time, that one is the newer. If both did (or it is the first time), the one played
+  last. When that can't be told (saves on cartridges have no date), you choose.
+- The replaced save is never lost: the console keeps it in `sdmc:/3ds/savesync/backups/`, this computer in
+  `.prisma/data/console-saves/`.
+- **3DS games** sync with the emulator (Azahar). They are matched by the title ID in the ROM (`.3ds`, `.cci`, `.cxi`, `.cia`, not
+  encrypted). Open a game once in the emulator before bringing its save from the console.
+- **Stardew Valley** (Linux) syncs with its 3DS port, farm by farm, through the port's own converters: choose the port's folder
+  the first time (Python 3 is needed). Farms on one side only travel if you turn them on. After a farm goes to the console,
+  open the game there to take it in. A farm started on the 3DS can't come to the PC.
 
-Settings → "Sync saves with the console" turns it on or off, and shows the address and key to type by hand instead. While Prisma Arcade is open it listens on TCP port 8790 of your home network (allow it in the firewall, for
-example `sudo ufw allow from 192.168.1.0/24 to any port 8790 proto tcp`); it is plain HTTP with a key, so don't open that
-port to the internet. The library's own API stays on this computer only.
-
-- Without the code, the console uploads and downloads when you ask it to. Prisma Arcade brings the console's save before launching a 3DS game and
-  stores yours when it ends. If both sides changed, nothing is touched and the game's page asks which one to keep.
-- Every version is kept in `.prisma/data/console-saves/`; none is ever deleted.
-- Games are matched by the title ID in the ROM (`.3ds`, `.cci`, `.cxi`, `.cia`, not encrypted). Open a game once in the emulator
-  before bringing its save from the console.
-- Other saves the console uploads (homebrew, ports) are stored too, but not converted: a port's save is not the PC game's.
-
-`python3 tests/console_test.py` tests all of it with `build/prisma-arcade`.
+`python3 tests/console_test.py` tests all of it with `build/prisma-arcade`; the top of the file says how to include Stardew's farms.
 
 ## Portable
 

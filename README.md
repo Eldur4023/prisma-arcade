@@ -106,7 +106,7 @@ Linux:
     cmake -S . -B build && cmake --build build --target prisma-arcade -j$(nproc)
     ./deploy/install.sh          # ~/.local/bin/prisma-arcade + menu launcher (Games), no root
 
-Windows, cross-compiled from Linux (needs `mingw-w64` and `nsis`):
+Windows, cross-compiled from Linux (needs `mingw-w64`, `libz-mingw-w64-dev` and `nsis`):
 
     ./tools/package-windows.sh   # build-win/prisma-arcade.exe and dist/PrismaArcade-Setup.exe
 

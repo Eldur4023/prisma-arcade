@@ -24,6 +24,10 @@ if(WIN32)
     target_compile_definitions(sqlite3_vendored PRIVATE SQLITE_ENABLE_FTS5 SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION)
     set(SQLITE3_INC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite CACHE PATH "" FORCE)
     set(SQLITE3_LIB sqlite3_vendored CACHE STRING "" FORCE)
+    # app.lux imports gzip, and Lux silently skips that module without zlib: the app would then build but not start.
+    # libz.a by name: a plain "z" finds libz.dll.a first, and users don't have zlib1.dll.
+    find_path(LUX_LUX_GZIP_H_zlib_h zlib.h HINTS /usr/x86_64-w64-mingw32/include REQUIRED)
+    find_library(LUX_LUX_GZIP_L_z NAMES libz.a HINTS /usr/x86_64-w64-mingw32/lib REQUIRED)
 endif()
 
 add_subdirectory(vendor/lux EXCLUDE_FROM_ALL)

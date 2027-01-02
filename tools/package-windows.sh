@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Cross-compiles for Windows from Linux (MinGW-w64) and builds dist/PrismaArcade-Setup.exe (NSIS).
-# Needs x86_64-w64-mingw32-g++-posix (apt install mingw-w64) and makensis (apt install nsis).
+# Needs x86_64-w64-mingw32-g++-posix (apt install mingw-w64), zlib for it (apt install libz-mingw-w64-dev) and makensis (apt install nsis).
 # VERSION (e.g. 0.2.0) goes into the installer; the release workflow sets it.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
